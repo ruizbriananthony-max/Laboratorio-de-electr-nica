@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Laboratorio Virtual de Electrónica</title>
+<style>
+:root{--bg:#0e1420;--p:#161e2e;--b:#26324a;--t:#dbe4f3;--m:#8a9ab5;--a:#2f8cff;--c:#22d3ee;--ok:#34d399;--er:#f87171}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--t);display:flex;min-height:100vh}
+nav{width:190px;background:#0a0f19;border-right:1px solid var(--b);padding:10px;flex:none}
+nav h1{font-size:15px;color:var(--c);margin:4px 6px 12px}
+nav button{display:block;width:100%;text-align:left;background:none;border:0;color:var(--m);padding:9px 10px;border-radius:6px;cursor:pointer;font:inherit}
+nav button:hover{background:var(--p)}nav button.on{background:var(--p);color:var(--c);box-shadow:inset 3px 0 var(--a)}
+main{flex:1;padding:18px;min-width:0;max-width:980px}
+h2{margin-top:0;color:var(--c)}h3{color:var(--a);margin:14px 0 6px}
+.card{overflow-x:auto;background:var(--p);border:1px solid var(--b);border-radius:8px;padding:14px;margin:0 0 14px}
+input,select,.b{background:#0a0f19;color:var(--t);border:1px solid var(--b);border-radius:5px;padding:6px 8px;font:inherit}
+.b{background:var(--a);border-color:var(--a);color:#fff;cursor:pointer;margin:2px}.b.g{background:none;color:var(--t);border-color:var(--b)}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--b);padding:4px 6px;text-align:left}
+.ok{color:var(--ok)}.er{color:var(--er)}.mono{font-family:Consolas,monospace}.mut{color:var(--m)}
+.eq{font-family:"Cambria Math","STIX Two Math","Latin Modern Math","DejaVu Serif",serif;cursor:copy}.eq.blk{display:block;overflow-x:auto;padding:3px 0;font-size:1.2em}.eq.cp{outline:1px solid var(--c)}math{font-size:1.1em}
+.fr{display:inline-flex;flex-direction:column;vertical-align:middle;text-align:center;margin:0 .15em}.fr>span:first-child{border-bottom:1px solid currentColor}.fr>span{padding:0 .25em}.mo{padding:0 .15em}
+canvas{width:100%;background:#0a0f19;border:1px solid var(--b);border-radius:6px}
+details summary{cursor:pointer;color:var(--c);font-weight:600}
+@media(max-width:700px){body{flex-direction:column}nav{width:100%;display:flex;overflow-x:auto}nav h1{display:none}nav button{white-space:nowrap;width:auto}main{padding:10px}}
+</style></head>
+<body><nav id="nav"></nav><main id="main"></main>
+<script>
+'use strict';
+/* ============ 1. UNIDADES Y FORMATO ============ */
+const PFX={p:1e-12,n:1e-9,u:1e-6,'µ':1e-6,m:1e-3,k:1e3,K:1e3,M:1e6,G:1e9};
+// "4.7k" -> 4700, "10uF" -> 1e-5; NaN si el texto no es válido
+const parseSI=s=>{const m=/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([pnuµmkKMG]?)[ΩVAFHWJs]?$/.exec(String(s).trim().replace(',','.'));return m?parseFloat(m[1])*(m[2]?PFX[m[2]]:1):NaN};
+function fmt(x,u=''){if(!isFinite(x))return '—';if(x===0)return '0 '+u;const a=Math.abs(x);
+ for(const [f,p] of [[1e9,'G'],[1e6,'M'],[1e3,'k'],[1,''],[1e-3,'m'],[1e-6,'µ'],[1e-9,'n'],[1e-12,'p']])if(a>=f*0.9999999)return (+(x/f).toPrecision(4))+' '+p+u;
+ return x.toExponential(3)+' '+u}
+
+/* ============ 2. MOTOR MATEMÁTICO: eliminación gaussiana con pivoteo parcial ============ */
+function solveLinear(A,b){const n=b.length;A=A.map(r=>r.slice());b=b.slice();
+ for(let i=0;i<n;i++){let m=0;for(const v of A[i])m=Math.max(m,Math.abs(v));if(m===0)return null;for(let k=0;k<n;k++)A[i][k]/=m;b[i]/=m} // equilibrado por filas
+ 
+ for(let c=0;c<n;c++){let p=c;for(let r=c+1;r<n;r++)if(Math.abs(A[r][c])>Math.abs(A[p][c]))p=r;
+  if(Math.abs(A[p][c])<=1e-12)return null; // matriz singular: sin solución única
+  [A[c],A[p]]=[A[p],A[c]];[b[c],b[p]]=[b[p],b[c]];
+  for(let r=c+1;r<n;r++){const f=A[r][c]/A[c][c];if(f){for(let k=c;k<n;k++)A[r][k]-=f*A[c][k];b[r]-=f*b[c]}}}
+ const x=Array(n).fill(0);
+ for(let r=n-1;r>=0;r--){let s=b[r];for(let k=r+1;k<n;k++)s-=A[r][k]*x[k];x[r]=s/A[r][r]}
+ return x}
+
+/* ============ 3. MOTOR DE SIMULACIÓN: análisis nodal modificado (MNA) ============
+ Elementos {t:'R'|'C'|'L'|'V'|'I', a, b, v, name}. Nodo 0 = tierra.
+ Convención: corriente positiva de a hacia b A TRAVÉS del elemento; V: a es el terminal +;
+ I: la fuente extrae corriente del nodo a y la inyecta en el nodo b. Potencia absorbida = (Va−Vb)·I.
+ DC: C = abierto, L = cortocircuito. Transitorio: Euler implícito (error O(h)), C(0)=0 V, L(0)=0 A. */
+function validate(els){const e=[];let g=false;
+ if(!els.length)e.push('El circuito está vacío.');
+ els.forEach(x=>{
+  if(!Number.isInteger(x.a)||!Number.isInteger(x.b)||x.a<0||x.b<0||x.a>40||x.b>40)e.push(x.name+': los nodos deben ser enteros entre 0 y 40.');
+  else if(x.a===x.b)e.push(x.name+': ambos terminales están en el mismo nodo (cortocircuitado).');
+  if(!isFinite(x.v))e.push(x.name+': valor faltante o inválido.');
+  else if('RCL'.includes(x.t)&&x.v<=0)e.push(x.name+': el valor debe ser > 0 (R=0 sería un cortocircuito).');
+  else if(x.t==='D'&&x.v<0)e.push(x.name+': la caída directa Vf debe ser ≥ 0.');
+  else if(x.t==='S'&&!(x.f>0))e.push(x.name+': use «amplitud@frecuencia» con f > 0 (p. ej. 12@60).');
+  else if(x.t==='Y'&&!(x.v>0&&x.v<=1e-3))e.push(x.name+': Is debe estar entre 0 y 1 mA (p. ej. 1e-12).');
+  else if(x.t==='A'&&!(x.v>0))e.push(x.name+': Vsat (alimentación ±) debe ser > 0.');
+  else if('QP'.includes(x.t)&&!(x.v>=5&&x.v<=1000))e.push(x.name+': β debe estar entre 5 y 1000.');
+  else if('MF'.includes(x.t)&&!(x.v>0&&x.f>0))e.push(x.name+': use «Vth@K» (p. ej. 2@2m: Vth = 2 V, K = 2 mA/V²), ambos > 0.');
+  if(x.t==='A'&&(!Number.isInteger(x.c)||x.c<1||x.c>40))e.push(x.name+': la salida (nodo c) debe ser un entero entre 1 y 40 (puede coincidir con la entrada − para un seguidor).');
+  if('QPMF'.includes(x.t)){if(!Number.isInteger(x.c)||x.c<0||x.c>40)e.push(x.name+': el nodo c debe ser un entero entre 0 y 40.');else if(new Set([x.a,x.b,x.c]).size<3)e.push(x.name+': los tres terminales deben estar en nodos distintos.');if(x.c===0)g=true}
+  if(x.a===0||x.b===0)g=true});
+ if(els.length&&!g)e.push('Ningún elemento toca el nodo 0 (tierra/referencia).');
+ if(!e.length){const u=new Set([0]);els.forEach(x=>{u.add(x.a);u.add(x.b);if('AQPMF'.includes(x.t))u.add(x.c)});const N=Math.max(...u);
+  for(let k=1;k<=N;k++)if(!u.has(k)){e.push('El nodo '+k+' no está conectado a ningún elemento: numere los nodos sin saltos (1, 2, 3…).');break}}
+ return e}
+const VT=0.025852,AOL=1e5; // VT = kT/q a 300 K; AOL = ganancia en lazo abierto supuesta del op-amp
+const BR=1,IS=1e-14; // supuestos genéricos del BJT: βR = 1, Is = 1e-14 A, n = 1
+// BJT: Ic = IF − IR(1+1/βR), Ib = IF/βF + IR/βR. Devuelve coeficientes sobre [vB,vC,vE] y constante de cada terminal (corriente entrante).
+function bjtLin(x,st,i){const pl=x.t==='Q'?1:-1,[e0,c0]=st.q[i]||[0,0],kR=1+1/BR,b=x.v,xf=Math.exp(e0/VT),xr=Math.exp(c0/VT),
+ iF=IS*(xf-1),iR=IS*(xr-1),gF=IS/VT*xf+1e-12,gR=IS/VT*xr+1e-12,eA=pl*e0,cA=pl*c0,
+ iC=pl*(iF-kR*iR)-gF*eA+kR*gR*cA,iB=pl*(iF/b+iR/BR)-gF/b*eA-gR/BR*cA,C=[gF-kR*gR,kR*gR,-gF,iC],B=[gF/b+gR/BR,-gR/BR,-gF/b,iB];
+ return{C,B,E:[-C[0]-B[0],-C[1]-B[1],-C[2]-B[2],-iC-iB]}}
+// MOSFET canal N (vds ≥ 0): corte / lineal / saturación; devuelve [Id, gm, gds]
+const mosId=(gs,ds,K,Vt)=>{const vo=gs-Vt;if(vo<=0)return[0,0,0];return ds<vo?[K*(vo*ds-ds*ds/2),K*ds,K*(vo-ds)]:[K/2*vo*vo,K*vo,0]};
+function mosLin(x,st,i){const pl=x.t==='M'?1:-1,[g0,d0]=st.m[i]||[0,0],gs=pl*g0,ds=pl*d0;let id,gm,gd;
+ if(ds>=0)[id,gm,gd]=mosId(gs,ds,x.f,x.v);else{const[i2,m2,d2]=mosId(gs-ds,-ds,x.f,x.v);id=-i2;gm=-m2;gd=m2+d2} // dispositivo simétrico
+ gd+=1e-12;return{gm,gd,ie:pl*id-gm*g0-gd*d0}}
+function buildSystem(els,mode,h,st){let N=0;els.forEach(x=>N=Math.max(N,x.a,x.b,x.c||0));
+ const br=[];els.forEach((x,i)=>{if('VLSA'.includes(x.t))br.push(i)});
+ const n=N+br.length,A=Array.from({length:n},()=>Array(n).fill(0)),z=Array(n).fill(0);
+ const add=(r,c,v)=>{if(r>0&&c>0)A[r-1][c-1]+=v},rhs=(r,v)=>{if(r>0)z[r-1]+=v};
+ els.forEach((x,i)=>{const{t,a,b,v}=x;
+  if(t==='R'||(t==='C'&&mode==='tr')){const g=t==='R'?1/v:v/h;add(a,a,g);add(b,b,g);add(a,b,-g);add(b,a,-g);
+   if(t==='C'){const j=g*st.vc[i];rhs(a,j);rhs(b,-j)}} // fuente equivalente de Euler implícito
+  else if(t==='I'){rhs(a,-v);rhs(b,v)}
+  else if(t==='D'){const g=st.on[i]?100:1e-9;add(a,a,g);add(b,b,g);add(a,b,-g);add(b,a,-g);if(st.on[i]){rhs(a,g*v);rhs(b,-g*v)}} // ON: Vf en serie con Ron=10 mΩ; OFF: fuga Gmin=1 nS
+  else if(t==='Y'){const vd=st.vd[i]||0,ex=Math.exp(vd/VT),g=v/VT*ex+1e-12,ie=v*(ex-1)-g*vd;add(a,a,g);add(b,b,g);add(a,b,-g);add(b,a,-g);rhs(a,-ie);rhs(b,ie)} // Shockley linealizado en vd (Newton)
+  else if(t==='Q'||t==='P'){const L=bjtLin(x,st,i);[[a,L.C],[b,L.B],[x.c,L.E]].forEach(([r,k])=>{add(r,b,k[0]);add(r,a,k[1]);add(r,x.c,k[2]);rhs(r,-k[3])})}
+  else if(t==='M'||t==='F'){const L=mosLin(x,st,i);[[a,1],[x.c,-1]].forEach(([r,sg])=>{add(r,b,sg*L.gm);add(r,a,sg*L.gd);add(r,x.c,-sg*(L.gm+L.gd));rhs(r,-sg*L.ie)})}
+  else if(t==='A'){const k=N+1+br.indexOf(i),c=x.c,sg=st.sat[i]||0;add(c,k,1);add(k,c,1);if(sg)rhs(k,sg*v);else{add(k,a,-AOL);add(k,b,AOL)}} // salida = AOL·(V+ − V−) o ±Vsat
+  else if('VLS'.includes(t)){const k=N+1+br.indexOf(i);add(a,k,1);add(b,k,-1);add(k,a,1);add(k,b,-1);
+   if(t==='V')rhs(k,v);else if(t==='S')rhs(k,mode==='tr'?v*Math.sin(2*Math.PI*x.f*st.t):0);else if(mode==='tr'){add(k,k,-v/h);rhs(k,-v/h*st.il[i])}}});
+ return{A,z,N,br}}
+function solveOnce(els,mode,h,st){const err=validate(els);if(err.length)return{err};
+ const{A,z,N,br}=buildSystem(els,mode,h,st),x=solveLinear(A,z);
+ if(!x)return{err:['Sin solución única: nodo flotante, lazo de fuentes de voltaje o fuentes de corriente sin camino de retorno.']};
+ if(x.some(v=>!isFinite(v)))return{err:['El resultado no es finito (circuito mal condicionado).']};
+ const V=[0,...x.slice(0,N)];
+ const out=els.map((e,i)=>{const vab=V[e.a]-V[e.b];let I;
+  if(e.t==='R')I=vab/e.v;else if(e.t==='I')I=e.v;
+  else if(e.t==='Y'){const vd=st.vd[i]||0,ex=Math.exp(vd/VT),g=e.v/VT*ex+1e-12;I=g*vab+e.v*(ex-1)-g*vd}else if(e.t==='D')I=st.on[i]?100*(vab-e.v):1e-9*vab;else if(e.t==='C')I=mode==='tr'?e.v/h*(vab-st.vc[i]):0;else I=x[N+br.indexOf(i)];
+  if(e.t==='Q'||e.t==='P'){const L=bjtLin(e,st,i),f=k=>k[0]*V[e.b]+k[1]*V[e.a]+k[2]*V[e.c]+k[3],ic=f(L.C),ib=f(L.B),pl=e.t==='Q'?1:-1,vac=V[e.a]-V[e.c],vbe=pl*(V[e.b]-V[e.c]),vbc=pl*(V[e.b]-V[e.a]);
+  return{name:e.name+' (Vce, Ic)',vab:vac,I:ic,P:vac*ic+(V[e.b]-V[e.c])*ib,ib,reg:vbe<0.5?'corte':vbc>0.5?'saturación':'activa'}}
+ if(e.t==='M'||e.t==='F'){const L=mosLin(e,st,i),vac=V[e.a]-V[e.c],id=L.gm*(V[e.b]-V[e.c])+L.gd*vac+L.ie,pl=e.t==='M'?1:-1,gs=pl*(V[e.b]-V[e.c]),ds=pl*vac,vo=gs-e.v;
+  return{name:e.name+' (Vds, Id)',vab:vac,I:id,P:vac*id,reg:vo<=0?'corte':ds<0?'inversa':ds<vo?'lineal':'saturación'}}
+ if(e.t==='A')return{name:e.name+' (salida)',vab:V[e.c],I,P:V[e.c]*I,vd:vab};return{name:e.name,vab,I,P:vab*I}});
+ return{V,out,N}}
+// No lineales: diodo D y op-amp A (lineales por tramos: se itera el estado) y diodo Y (Newton-Raphson con limitación pnjlim de SPICE).
+const pnjlim=(vn,vo,vc)=>{if(vn>vc&&Math.abs(vn-vo)>2*VT){if(vo>0){const a=1+(vn-vo)/VT;return a>0?vo+VT*Math.log(a):vc}return VT*Math.log(vn/VT)}return vn};
+function solve(els,mode='dc',h=0,st=null){st=st||{};for(const k of['vc','il','on','vd','sat','q','m'])st[k]=st[k]||{};st.t=st.t||0;
+ for(let it=0;it<100;it++){const r=solveOnce(els,mode,h,st);if(r.err)return r;let ch=false;
+  els.forEach((e,i)=>{const o=r.out[i];
+   if(e.t==='D'){if(!st.on[i]&&o.vab>e.v+1e-9){st.on[i]=true;ch=true}else if(st.on[i]&&o.I<-1e-12){st.on[i]=false;ch=true}}
+   else if(e.t==='A'){const sg=st.sat[i]||0,u=AOL*o.vd;
+    if(sg===0&&Math.abs(o.vab)>e.v*(1+1e-9)){st.sat[i]=Math.sign(o.vab);ch=true}
+    else if((sg===1&&u<e.v)||(sg===-1&&u>-e.v)){st.sat[i]=0;ch=true}}
+   else if(e.t==='Y'){const old=st.vd[i]||0,vn=pnjlim(o.vab,old,VT*Math.log(VT/(Math.SQRT2*e.v)));
+    if(Math.abs(o.vab-old)>1e-10+1e-9*Math.abs(o.vab)||vn!==o.vab)ch=true;st.vd[i]=vn}
+   else if(e.t==='Q'||e.t==='P'){const pl=e.t==='Q'?1:-1,old=st.q[i]||[0,0],vc=VT*Math.log(VT/(Math.SQRT2*IS)),nw=[pl*(r.V[e.b]-r.V[e.c]),pl*(r.V[e.b]-r.V[e.a])],lim=nw.map((v,k)=>pnjlim(v,old[k],vc));
+    if(nw.some((v,k)=>Math.abs(v-old[k])>1e-10+1e-9*Math.abs(v)||lim[k]!==v))ch=true;st.q[i]=lim}
+   else if(e.t==='M'||e.t==='F'){const old=st.m[i]||[0,0],nw=[r.V[e.b]-r.V[e.c],r.V[e.a]-r.V[e.c]],lim=nw.map((v,k)=>old[k]+Math.max(-2,Math.min(2,v-old[k])));
+    if(nw.some((v,k)=>Math.abs(v-old[k])>1e-10+1e-9*Math.abs(v)||lim[k]!==v))ch=true;st.m[i]=lim}});
+  if(!ch)return r}
+ return{err:['Sin convergencia en 100 iteraciones: estados de diodos u op-amps indeterminados, o circuito no lineal sin punto de operación estable.']}}
+function transient(els,tmax,steps){const h=tmax/steps,st={vc:{},il:{},on:{},t:0};els.forEach((e,i)=>{st.vc[i]=0;st.il[i]=0});
+ const T=[],Vs=[],O=[];
+ for(let k=1;k<=steps;k++){st.t=k*h;const r=solve(els,'tr',h,st);if(r.err)return r;
+  r.out.forEach((o,i)=>{if(els[i].t==='C')st.vc[i]=o.vab;if(els[i].t==='L')st.il[i]=o.I});
+  T.push(k*h);Vs.push(r.V);O.push(r.out)}
+ return{T,Vs,O,h,N:Vs[0].length-1}}
+
+/* ============ 4. CALCULADORAS (funciones puras) ============ */
+const lst=(a,f)=>a.map(x=>fmt(x)).join(f);
+const mk=(n,u,s,lab,sumSer)=>({n,list:1,h:'Valores separados por coma (p. ej. 1k, 2.2k, 470).',f:[['L',lab]],
+ run(d){const a=d.L;if(a.length<2||a.some(x=>!(x>0)))throw Error('Ingrese al menos 2 valores, todos > 0.');
+  const sum=a.reduce((x,y)=>x+y,0),rec=1/a.reduce((x,y)=>x+1/y,0),ser=sumSer?sum:rec,par=sumSer?rec:sum;
+  return{val:{s:ser,p:par},fx:sumSer?`${s}s = Σ${s}i ; 1/${s}p = Σ(1/${s}i)`:`${s}p = Σ${s}i ; 1/${s}s = Σ(1/${s}i)`,
+   sub:sumSer?`${s}s = ${lst(a,' + ')} ; 1/${s}p = ${a.map(x=>'1/'+fmt(x)).join(' + ')}`:`${s}p = ${lst(a,' + ')} ; 1/${s}s = ${a.map(x=>'1/'+fmt(x)).join(' + ')}`,
+   res:`${s}s = ${fmt(ser,u)} · ${s}p = ${fmt(par,u)}`,
+   why:sumSer?'La asociación en serie es siempre mayor que el mayor valor; en paralelo, menor que el menor.':'En paralelo se suman; en serie el equivalente es menor que el menor.',
+   warn:'Elementos ideales y sin acoplamiento magnético (inductores). Serie: misma corriente; paralelo: mismo voltaje.'}}});
+const need=(d,...k)=>k.forEach(x=>{if(d[x]==null)throw Error('Falta el dato: '+x)});
+const CALCS=[
+{n:'Ley de Ohm y potencia',h:'Deje vacío UN campo (V, I o R).',f:[['V','Voltaje V (V)'],['I','Corriente I (A)'],['R','Resistencia R (Ω)']],
+ run(d){const k=['V','I','R'].filter(x=>d[x]==null);if(k.length!==1)throw Error('Deje exactamente un campo vacío.');
+  if(d.R!=null&&d.R<=0)throw Error('R debe ser > 0.');let{V,I,R}=d,fx,sub;
+  if(k[0]==='V'){V=I*R;fx='V = I·R';sub=`${fmt(I,'A')} · ${fmt(R,'Ω')}`}
+  else if(k[0]==='I'){I=V/R;fx='I = V/R';sub=`${fmt(V,'V')} / ${fmt(R,'Ω')}`}
+  else{if(I===0)throw Error('División entre cero: I = 0.');R=V/I;if(R<=0)throw Error('V e I de signo opuesto darían R < 0 (no físico en un resistor).');fx='R = V/I';sub=`${fmt(V,'V')} / ${fmt(I,'A')}`}
+  const val={V,I,R}[k[0]],u={V:'V',I:'A',R:'Ω'}[k[0]];
+  return{val,fx:fx+' ; P = V·I',sub,res:`${k[0]} = ${fmt(val,u)} · P = ${fmt(V*I,'W')}`,why:'P es la potencia que el resistor absorbe y disipa como calor.',warn:'Solo resistores óhmicos (R constante). Compare P con la potencia nominal del resistor.'}}},
+mk('Resistores en serie y paralelo','Ω','R','Resistencias (Ω)',true),
+mk('Capacitores en serie y paralelo','F','C','Capacitancias (F)',false),
+mk('Inductores en serie y paralelo','H','L','Inductancias (H)',true),
+{n:'Divisor de voltaje',h:'RL es opcional (carga en paralelo con R2).',f:[['Vin','Vin (V)'],['R1','R1 (Ω)'],['R2','R2 (Ω)'],['RL','Carga RL (Ω) — opcional']],
+ run(d){need(d,'Vin','R1','R2');if(!(d.R1>0&&d.R2>0)||(d.RL!=null&&!(d.RL>0)))throw Error('Las resistencias deben ser > 0.');
+  const Re=d.RL!=null?d.R2*d.RL/(d.R2+d.RL):d.R2,val=d.Vin*Re/(d.R1+Re),v0=d.Vin*d.R2/(d.R1+d.R2);
+  return{val,fx:'V_R2 = Vin·R2/(R1+R2) ; con carga R2 → R2∥RL',sub:`R2eq = ${fmt(Re,'Ω')} ; V = ${fmt(d.Vin,'V')}·${fmt(Re)}/(${fmt(d.R1)}+${fmt(Re)})`,
+   res:`V_salida = ${fmt(val,'V')}`+(d.RL!=null?` (sin carga: ${fmt(v0,'V')})`:''),why:d.RL!=null?'La carga reduce la tensión de salida; cuanto menor RL frente a R2, mayor la caída.':'Es la tensión de salida en vacío.',warn:'Divisor de dos resistores en serie con la misma corriente; la salida en vacío no entrega corriente.'}}},
+{n:'Divisor de corriente',f:[['IT','Corriente total IT (A)'],['R1','R1 (Ω)'],['R2','R2 (Ω)']],
+ run(d){need(d,'IT','R1','R2');if(!(d.R1>0&&d.R2>0))throw Error('R1 y R2 deben ser > 0.');
+  const i1=d.IT*d.R2/(d.R1+d.R2),i2=d.IT-i1;
+  return{val:i1,fx:'I1 = IT·R2/(R1+R2) ; I2 = IT·R1/(R1+R2)',sub:`I1 = ${fmt(d.IT,'A')}·${fmt(d.R2)}/(${fmt(d.R1)}+${fmt(d.R2)})`,res:`I1 = ${fmt(i1,'A')} · I2 = ${fmt(i2,'A')}`,why:'Más corriente circula por la rama de menor resistencia.',warn:'Solo dos ramas resistivas en paralelo (mismo voltaje). I1+I2 = IT.'}}},
+{n:'Potencia y energía',h:'t es opcional.',f:[['V','Voltaje (V)'],['I','Corriente (A)'],['t','Tiempo t (s)']],
+ run(d){need(d,'V','I');const P=d.V*d.I;
+  return{val:P,fx:'P = V·I ; E = P·t',sub:`P = ${fmt(d.V,'V')}·${fmt(d.I,'A')}`,res:`P = ${fmt(P,'W')}`+(d.t!=null?` · E = ${fmt(P*d.t,'J')}`:''),why:P>=0?'P > 0: el elemento absorbe potencia (convención pasiva).':'P < 0: el elemento entrega potencia.',warn:'E = P·t exige P constante durante t.'}}},
+{n:'Circuito RC (carga/descarga)',h:'Fuente constante Vs, capacitor descargado al inicio; t ≥ 0.',f:[['R','R (Ω)'],['C','C (F)'],['Vs','Vs (V)'],['t','Tiempo t (s)']],
+ run(d){need(d,'R','C','Vs','t');if(!(d.R>0&&d.C>0))throw Error('R y C deben ser > 0.');if(d.t<0)throw Error('t debe ser ≥ 0.');
+  const tau=d.R*d.C,r=d.t/tau,vc=d.Vs*(1-Math.exp(-r)),vd=d.Vs*Math.exp(-r);
+  return{val:{tau,vc,vd},fx:'τ = R·C ; carga: V_C = Vs(1−e^(−t/τ)) ; descarga: V_C = V0·e^(−t/τ) ; E = ½CV²',sub:`τ = ${fmt(d.R,'Ω')}·${fmt(d.C,'F')} = ${fmt(tau,'s')} ; t/τ = ${r.toPrecision(4)}`,
+   res:`τ = ${fmt(tau,'s')} · carga: V_C = ${fmt(vc,'V')} · descarga (V0=Vs): V_C = ${fmt(vd,'V')} · E(carga) = ${fmt(.5*d.C*vc*vc,'J')}`,why:'En t=τ se alcanza 63.2 % del valor final; en 5τ, 99.3 %.',warn:'Capacitor ideal (sin fugas ni ESR). Carga con V_C(0)=0; descarga con V0=Vs.'}}},
+{n:'Circuito RL (corriente)',h:'Fuente constante Vs, i(0)=0; t ≥ 0.',f:[['R','R (Ω)'],['L','L (H)'],['Vs','Vs (V)'],['t','Tiempo t (s)']],
+ run(d){need(d,'R','L','Vs','t');if(!(d.R>0&&d.L>0))throw Error('R y L deben ser > 0.');if(d.t<0)throw Error('t debe ser ≥ 0.');
+  const tau=d.L/d.R,r=d.t/tau,i=d.Vs/d.R*(1-Math.exp(-r));
+  return{val:{tau,i},fx:'τ = L/R ; i(t) = (Vs/R)(1−e^(−tR/L)) ; E = ½LI²',sub:`τ = ${fmt(d.L,'H')}/${fmt(d.R,'Ω')} = ${fmt(tau,'s')} ; t/τ = ${r.toPrecision(4)}`,
+   res:`τ = ${fmt(tau,'s')} · i(t) = ${fmt(i,'A')} · I∞ = ${fmt(d.Vs/d.R,'A')} · E = ${fmt(.5*d.L*i*i,'J')}`,why:'La corriente no cambia bruscamente: crece de 0 hasta Vs/R.',warn:'Inductor ideal (sin resistencia de devanado ni saturación).'}}},
+{n:'Prefijos SI',f:[['x','Valor (p. ej. 4.7k, 10u, 2.2M)']],
+ run(d){need(d,'x');return{val:d.x,fx:'valor_en_prefijo = valor / factor',sub:`x = ${d.x.toExponential(4)}`,
+  res:[['p',1e-12],['n',1e-9],['µ',1e-6],['m',1e-3],['',1],['k',1e3],['M',1e6],['G',1e9]].map(([p,f])=>(+(d.x/f).toPrecision(6))+' '+p).join(' · '),why:'Mismo valor expresado con distintos prefijos.',warn:'Pico 10⁻¹², nano 10⁻⁹, micro 10⁻⁶, mili 10⁻³, kilo 10³, mega 10⁶, giga 10⁹.'}}},
+{n:'Amplificador operacional (modelo ideal)',h:'Calcula inversor y no inversor con realimentación negativa.',f:[['Vin','Vin (V)'],['Rin','R de entrada (Ω)'],['Rf','R de realimentación (Ω)'],['Vsat','Vsat = alimentación ± (V)']],
+ run(d){need(d,'Vin','Rin','Rf','Vsat');if(!(d.Rin>0&&d.Rf>0&&d.Vsat>0))throw Error('Rin, Rf y Vsat deben ser > 0.');
+  const gi=-d.Rf/d.Rin,gn=1+d.Rf/d.Rin,cl=x=>Math.max(-d.Vsat,Math.min(d.Vsat,x)),vi=cl(gi*d.Vin),vn=cl(gn*d.Vin);
+  return{val:{vi,vn},fx:'Inversor: Vout = −(Rf/Rin)·Vin ; no inversor: Vout = (1+Rf/Rin)·Vin ; |Vout| ≤ Vsat',sub:`Gi = −${fmt(d.Rf)}/${fmt(d.Rin)} = ${gi.toPrecision(4)} ; Gn = 1 + ${fmt(d.Rf)}/${fmt(d.Rin)} = ${gn.toPrecision(4)}`,
+   res:`Inversor: ${fmt(vi,'V')}${Math.abs(gi*d.Vin)>d.Vsat?' (saturado)':''} · no inversor: ${fmt(vn,'V')}${Math.abs(gn*d.Vin)>d.Vsat?' (saturado)':''}`,why:'Con realimentación negativa la salida fuerza V+ ≈ V−; si el resultado ideal excede ±Vsat, la salida se satura y deja de seguir la fórmula.',warn:'Op-amp ideal: A₀ infinita, sin corriente de entrada, sin ancho de banda ni offset. Con A₀ finita el error relativo es ≈ ganancia ideal / A₀.'}}},
+{n:'Diodo con resistor: Vf constante vs Shockley',h:'Is es opcional: si lo da, se resuelve también el modelo exponencial (n = 1, VT = 25.852 mV).',f:[['Vs','Fuente Vs (V)'],['R','R (Ω)'],['Vf','Vf del modelo constante (V)'],['Is','Is de Shockley (A) — opcional']],
+ run(d){need(d,'Vs','R','Vf');if(!(d.R>0&&d.Vf>=0&&d.Vs>0))throw Error('Vs y R deben ser > 0 y Vf ≥ 0 (solo polarización directa).');if(d.Is!=null&&!(d.Is>0&&d.Is<=1e-3))throw Error('Is debe estar entre 0 y 1 mA.');
+  const i1=d.Vs>d.Vf?(d.Vs-d.Vf)/d.R:0;let t=`Vf constante: I = ${fmt(i1,'A')}`;const val={i1};
+  if(d.Is!=null){let lo=0,hi=d.Vs/d.R;for(let k=0;k<200;k++){const m=(lo+hi)/2;if(d.Vs-m*d.R>VT*Math.log(m/d.Is+1))lo=m;else hi=m}
+   val.i2=(lo+hi)/2;val.vd=VT*Math.log(val.i2/d.Is+1);t+=` · Shockley: I = ${fmt(val.i2,'A')}, V_D = ${fmt(val.vd,'V')}`}
+  return{val,fx:'Constante: I = (Vs − Vf)/R ; Shockley: Vs = I·R + VT·ln(I/Is + 1), resuelta por bisección',sub:`I = (${fmt(d.Vs,'V')} − ${fmt(d.Vf,'V')})/${fmt(d.R,'Ω')}`,res:t,why:'Si ambos modelos dan una I parecida, el Vf elegido fue adecuado para esa corriente; el diodo real cambia su caída al cambiar la corriente.',warn:'Is y n = 1 son supuestos del modelo, no los de un componente real concreto. No incluye resistencia serie interna ni temperatura.'}}}
+];
+
+/* ============ 5. EJERCICIOS (respuestas calculadas con fórmulas o con el motor) ============ */
+const EX=[
+{l:1,q:'Un resistor fijo recibe el doble de voltaje. ¿Qué ocurre con la potencia que disipa?',mc:['Se duplica','Se cuadruplica','Se reduce a la mitad','No cambia'],ans:1,h:['Recuerde que $P=\\frac{V^2}{R}$.','¿Por cuánto se multiplica $V^2$?'],ex:'P = V²/R: con 2V, P = (2V)²/R = 4·V²/R. Se cuadruplica.'},
+{l:1,q:'En régimen permanente de corriente continua, un capacitor ideal se comporta como…',mc:['Cortocircuito','Circuito abierto','Resistor de 1 Ω','Fuente de voltaje'],ans:1,h:['En CC permanente ya no circula corriente por él (i = C·dv/dt, con dv/dt = 0).'],ex:'Con V constante, i = C·dv/dt = 0: se comporta como circuito abierto.'},
+{l:2,q:'Divisor de voltaje sin carga: Vin = 12 V, R1 = 10 kΩ, R2 = 22 kΩ. Calcule el voltaje en R2.',u:'V',ans:()=>12*22e3/32e3,h:['$V_{R_2}=V_{\\mathrm{in}}\\,\\frac{R_2}{R_1+R_2}$.','$R_1+R_2=32\\,\\text{kΩ}$.'],ex:'V = 12·22k/(10k+22k) = 8.25 V.'},
+{l:2,q:'Un resistor de 330 Ω tiene 5 V entre sus terminales. ¿Qué potencia disipa?',u:'W',ans:()=>25/330,h:['Use $P=\\frac{V^2}{R}$.'],ex:'P = 5²/330 = 75.76 mW.'},
+{l:2,q:'Calcule la constante de tiempo de un circuito RC con R = 4.7 kΩ y C = 100 µF.',u:'s',ans:()=>4.7e3*100e-6,h:['τ = R·C; cuide los prefijos (k = 10³, µ = 10⁻⁶).'],ex:'τ = 4700 Ω · 100·10⁻⁶ F = 0.47 s.'},
+{l:3,q:'Una fuente de 12 V alimenta R1 = 1 kΩ en serie con R2 = 2 kΩ ∥ R3 = 3 kΩ. Calcule la corriente por R3.',u:'A',ans:()=>solve([{t:'V',a:1,b:0,v:12,name:'V1'},{t:'R',a:1,b:2,v:1e3,name:'R1'},{t:'R',a:2,b:0,v:2e3,name:'R2'},{t:'R',a:2,b:0,v:3e3,name:'R3'}]).out[3].I,
+ h:['Primero reduzca R2∥R3 a un solo resistor.','Con la corriente total halle el voltaje en el paralelo; luego divídalo entre R3.'],ex:'R2∥R3 = 1.2 kΩ; Rtotal = 2.2 kΩ; I = 12/2.2k = 5.4545 mA; V(R2∥R3) = 6.5455 V; I3 = 6.5455/3k = 2.1818 mA.'},
+{l:3,q:'Circuito RL serie: Vs = 10 V, R = 100 Ω, L = 100 mH, i(0) = 0. Calcule i en t = 2 ms.',u:'A',ans:()=>0.1*(1-Math.exp(-2)),h:['$\\tau=\\frac{L}{R}$.','$i(t)=\\frac{V_S}{R}\\left(1-\\mathrm{e}^{-\\frac{t}{\\tau}}\\right)$.'],ex:'τ = 1 ms; i = 0.1·(1−e⁻²) = 86.47 mA.'},
+{l:2,q:'LED con fuente de 5 V, V_f = 2 V y corriente deseada de 10 mA. Calcule la resistencia limitadora.',u:'Ω',ans:()=>300,h:['$R=\\frac{V_S-V_f}{I}$.'],ex:'R = (5−2)/0.010 = 300 Ω.'},
+{l:3,q:'Rectificador de media onda ideal (V_f = 0), seno de pico 10 V, sin filtro. ¿Cuál es el valor promedio de la salida?',u:'V',ans:()=>10/Math.PI,h:['Solo conduce el semiciclo positivo; promedie sobre el periodo completo.','$V_{\\mathrm{prom}}=\\frac{V_p}{\\pi}$.'],ex:'V_prom = 10/π = 3.183 V.'},
+{l:2,q:'Amplificador inversor con Rin = 2.2 kΩ, Rf = 22 kΩ y Vin = 0.5 V (alimentación ±12 V). Calcule Vout.',u:'V',ans:()=>-5,h:['Vout = −(Rf/Rin)·Vin.','Rf/Rin = 10.'],ex:'Vout = −10·0.5 = −5 V (dentro de ±12 V, no se satura).'},
+{l:3,q:'Mismo inversor con Rin = 1 kΩ, Rf = 10 kΩ, Vin = 1.5 V y alimentación ±12 V. ¿Cuánto vale Vout?',u:'V',ans:()=>-12,h:['Calcule primero el valor ideal −(Rf/Rin)·Vin.','¿Puede la salida superar la alimentación?'],ex:'El resultado ideal sería −15 V, que excede −12 V: la salida se satura en Vout ≈ −12 V y la fórmula deja de valer.'},
+{l:2,q:'BJT en región activa con β = 150 e I_B = 20 µA. Calcule I_C.',u:'A',ans:()=>150*20e-6,h:['En la región activa, I_C = β·I_B.'],ex:'I_C = 150·20 µA = 3 mA.'},
+{l:2,q:'NMOS con V_th = 2 V y K = 2 mA/V², V_GS = 3 V. Suponiendo saturación, ¿cuánto vale I_D?',u:'A',ans:()=>1e-3,h:['V_ov = V_GS − V_th.','I_D = (K/2)·V_ov².'],ex:'V_ov = 1 V; I_D = (2 mA/V²/2)·1² = 1 mA.'},
+{l:3,q:'BJT interruptor: V_CC = 5 V, R_C = 1 kΩ, R_B = 10 kΩ, β = 100, V_BE = 0.7 V y V_CE,sat = 0.2 V. ¿Cuánto vale la corriente de colector real?',u:'A',ans:()=>4.8e-3,h:['Calcule I_B = (V_CC − V_BE)/R_B y compare β·I_B con el máximo que permite el circuito.','El máximo es (V_CC − V_CE,sat)/R_C.'],ex:'I_B = 0.43 mA → β·I_B = 43 mA, pero el circuito solo admite (5−0.2)/1k = 4.8 mA: el transistor satura e I_C = 4.8 mA (I_C &lt; β·I_B).'}
+];
+
+/* ============ 5b. RECTIFICADORES: el circuito real se simula con el motor ============
+ Media onda: S→D→R(‖C). Puente de Graetz: S flotante, 4 diodos, R(‖C). Diodos: caída constante Vf + Ron 10 mΩ.
+ Se simulan 12 periodos (400 pasos/periodo); las medidas son del último periodo. */
+function rectSim(o){const{type,Vp,f,Vf,R,C}=o,per=12,n=400,e=(t,a,b,v,k,x={})=>({t,a,b,v,name:t+k,...x});
+ const half=type==='half',els=half?[e('S',1,0,Vp,1,{f}),e('D',1,2,Vf,1),e('R',2,0,R,1)]
+  :[e('S',1,2,Vp,1,{f}),e('D',1,3,Vf,1),e('D',2,3,Vf,2),e('D',0,1,Vf,3),e('D',0,2,Vf,4),e('R',3,0,R,1)];
+ const out=half?2:3;if(C>0)els.push(e('C',out,0,C,1));
+ const tr=transient(els,per/f,n*per);if(tr.err)return tr;
+ const vo=tr.Vs.map(v=>v[out]),vi=tr.Vs.map(v=>half?v[1]:v[1]-v[2]),L=vo.slice(-n),P=vo.slice(-2*n,-n);
+ const mean=a=>a.reduce((s,x)=>s+x,0)/a.length,mx=a=>Math.max(...a),mn=a=>Math.min(...a);
+ return{T:tr.T,vi,vo,avg:mean(L),rms:Math.sqrt(mean(L.map(x=>x*x))),max:mx(L),min:mn(L),pp:mx(L)-mn(L),steady:Math.abs(mx(L)-mx(P))<=0.01*Math.max(mx(L),1e-9)}}
+/* ============ 5c. NOTACIÓN MATEMÁTICA ============
+ Las fórmulas se escriben explícitamente en un TeX reducido (\frac, _, ^, \sqrt, \text…). Nunca se convierten barras «/» por reemplazo de texto.
+ texParse → AST → MathML nativo | alternativa HTML/CSS | texto lineal copiable. El cálculo nunca depende de estas funciones. */
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const GR={tau:'τ',pi:'π',beta:'β',phi:'φ',varphi:'φ',mu:'μ',Omega:'Ω',omega:'ω',theta:'θ',Delta:'Δ',alpha:'α',lambda:'λ',sigma:'σ',rho:'ρ',eta:'η',epsilon:'ε',gamma:'γ'};
+const OPS={cdot:'·',times:'×',approx:'≈',le:'≤',ge:'≥',gg:'≫',ll:'≪',pm:'±',ne:'≠',infty:'∞',to:'→',Rightarrow:'⇒',parallel:'∥',sum:'∑',partial:'∂'};
+function texParse(src){const tk=src.match(/\\(?:text|mathrm)\{[^}]*\}|\\[A-Za-z]+|\\.|\d+\.?\d*|[A-Za-z]|[^\sA-Za-z\d\\]/g)||[];let i=0;
+ const bad=m=>{throw Error(m+' en «'+src+'»')};
+ const grp=()=>{if(tk[i++]!=='{')bad('Se esperaba {');const c=seq();if(tk[i++]!=='}')bad('Falta }');return{t:'s',c}};
+ const leaf=t=>{if(t===undefined)bad('Expresión incompleta');
+  if(/^\\(text|mathrm)\{/.test(t))return{t:'x',v:t.slice(t.indexOf('{')+1,-1)};
+  if(t[0]==='\\'){const k=t.slice(1);if(GR[k])return{t:'i',v:GR[k]};if(OPS[k])return{t:'o',v:OPS[k]};if(['ln','sin','cos','exp','log'].includes(k))return{t:'g',v:k};
+   if(k===','||k===';')return{t:'w',v:k===','?.17:.28};if(k==='quad'||k==='qquad')return{t:'w',v:k==='quad'?1:2};bad('Comando desconocido '+t)}
+  return/^\d/.test(t)?{t:'n',v:t}:/^[A-Za-z]$/.test(t)?{t:'i',v:t}:{t:'o',v:t}};
+ const script=()=>{if(tk[i]==='{')return grp();const t=tk[i++];if(t==='}'||t==='_'||t==='^')bad('Índice vacío');return leaf(t)};
+ const atom=()=>{const t=tk[i++];let b;
+  if(t==='{'){i--;b=grp()}else if(t==='\\frac'){const n=grp();b={t:'f',n,d:grp()}}else if(t==='\\sqrt')b={t:'r',c:grp()}
+  else if(t==='\\left'||t==='\\right')b={t:'o',v:tk[i++]};else b=leaf(t);
+  let sb,sp;for(;;){if(tk[i]==='_'){i++;sb=script()}else if(tk[i]==='^'){i++;sp=script()}else break}
+  return sb||sp?{t:'b',b,sb,sp}:b};
+ const seq=()=>{const c=[];while(i<tk.length&&tk[i]!=='}')c.push(atom());return c};
+ const c=seq();if(i<tk.length)bad('Llave sobrante');return{t:'s',c}}
+const ML=n=>({s:()=>'<mrow>'+n.c.map(ML).join('')+'</mrow>',i:()=>`<mi>${n.v}</mi>`,n:()=>`<mn>${n.v}</mn>`,o:()=>`<mo>${esc(n.v==='-'?'−':n.v)}</mo>`,
+ x:()=>`<mtext>${esc(n.v).replace(/ /g,'&#160;')}</mtext>`,g:()=>`<mi mathvariant="normal">${n.v}</mi>`,w:()=>`<mspace width="${n.v}em"></mspace>`,
+ f:()=>`<mfrac>${ML(n.n)}${ML(n.d)}</mfrac>`,r:()=>`<msqrt>${ML(n.c)}</msqrt>`,
+ b:()=>{const sm=n.b.t==='o'&&n.b.v==='∑',tg=n.sb&&n.sp?(sm?'munderover':'msubsup'):n.sb?(sm?'munder':'msub'):(sm?'mover':'msup');return`<${tg}>${ML(n.b)}${n.sb?ML(n.sb):''}${n.sp?ML(n.sp):''}</${tg}>`}}[n.t])();
+const HT=n=>({s:()=>n.c.map(HT).join(''),i:()=>`<i>${n.v}</i>`,n:()=>n.v,o:()=>`<span class="mo">${esc(n.v==='-'?'−':n.v)}</span>`,x:()=>esc(n.v),g:()=>n.v+'&#8239;',
+ w:()=>`<span style="display:inline-block;width:${n.v}em"></span>`,f:()=>`<span class="fr"><span>${HT(n.n)}</span><span>${HT(n.d)}</span></span>`,
+ r:()=>`√<span style="border-top:1px solid">${HT(n.c)}</span>`,b:()=>HT(n.b)+(n.sb?`<sub>${HT(n.sb)}</sub>`:'')+(n.sp?`<sup>${HT(n.sp)}</sup>`:'')}[n.t])();
+const lw=x=>/^[A-Za-zµΩτπ0-9.]+$/.test(x)?x:'('+x+')',lf=x=>/^[\w.µΩτπ]+$/.test(x)?x:'('+x+')';
+const LN=n=>({s:()=>n.c.map(LN).join(''),i:()=>n.v,n:()=>n.v,o:()=>n.v.length===1&&'=≈≤≥≫≪≠→⇒'.includes(n.v)?' '+n.v+' ':n.v,x:()=>n.v,g:()=>n.v,w:()=>n.v>=1?'  ':' ',
+ f:()=>'('+lf(LN(n.n))+'/'+lf(LN(n.d))+')',r:()=>'√('+LN(n.c)+')',b:()=>LN(n.b)+(n.sb?'_'+lw(LN(n.sb)):'')+(n.sp?'^'+lw(LN(n.sp)):'')}[n.t])();
+let MML=true; // MathML nativo; false = alternativa HTML/CSS
+const M=(tex,blk)=>{try{const a=texParse(tex),l=LN(a);return`<span class="eq${blk?' blk':''}" data-lin="${esc(l)}" title="Clic: copiar versión lineal" aria-label="${esc(l)}">${MML?`<math display="${blk?'block':'inline'}">${ML(a)}</math>`:HT(a)}</span>`}catch(e){return`<code class="er">${esc(tex)}</code>`}};
+const RT=x=>String(x).split('$').map((p,i)=>i%2?M(p):p).join(''); // texto con fórmulas en línea entre $…$
+const TX=(x,u='')=>{const t=fmt(x,u).replace(/e([+-]?\d+)/,'\\times10^{$1}'),k=t.indexOf(' ');if(k<0)return t;const r=t.slice(k+1);return t.slice(0,k)+(r?'\\,\\text{'+r+'}':'')};
+// Capa de presentación de las calculadoras: recibe los mismos datos (d) y el resultado (r.val) que calcula run(); no recalcula nada.
+const mkT=(s,u,ss)=>(d,r)=>{const a=d.L,sm=a.map(x=>TX(x,u)).join('+'),rc=a.map(x=>`\\frac{1}{${TX(x,u)}}`).join('+'),sg='\\sum_{i=1}^{n}',F=(p,q)=>`${s}_${p}=${sg}${s}_i\\qquad\\frac{1}{${s}_${q}}=${sg}\\frac{1}{${s}_i}`;
+ return{fx:ss?F('s','p'):F('p','s'),sub:ss?`${s}_s=${sm}\\qquad\\frac{1}{${s}_p}=${rc}`:`${s}_p=${sm}\\qquad\\frac{1}{${s}_s}=${rc}`,res:`${s}_s=${TX(r.val.s,u)}\\qquad ${s}_p=${TX(r.val.p,u)}`}};
+const TEXF=[
+ (d,r)=>{const k=['V','I','R'].find(x=>d[x]==null),{V,I,R}={...d,[k]:r.val},u={V:'V',I:'A',R:'Ω'};
+  return{fx:{V:'V=I\\cdot R',I:'I=\\frac{V}{R}',R:'R=\\frac{V}{I}'}[k]+'\\qquad P=V\\cdot I',sub:{V:`V=${TX(I,'A')}\\cdot${TX(R,'Ω')}`,I:`I=\\frac{${TX(V,'V')}}{${TX(R,'Ω')}}`,R:`R=\\frac{${TX(V,'V')}}{${TX(I,'A')}}`}[k]+`\\qquad P=${TX(V,'V')}\\cdot${TX(I,'A')}`,res:`${k}=${TX(r.val,u[k])}\\qquad P=${TX(V*I,'W')}`}},
+ mkT('R','Ω',1),mkT('C','F',0),mkT('L','H',1),
+ (d,r)=>{const Re=d.RL!=null?d.R2*d.RL/(d.R2+d.RL):d.R2;return{fx:'V_{R_2}=V_{\\mathrm{in}}\\,\\frac{R_2}{R_1+R_2}'+(d.RL!=null?'\\qquad R_2\\to R_2\\parallel R_L':''),sub:`V=${TX(d.Vin,'V')}\\cdot\\frac{${TX(Re,'Ω')}}{${TX(d.R1,'Ω')}+${TX(Re,'Ω')}}`,res:`V_{\\mathrm{out}}=${TX(r.val,'V')}`}},
+ (d,r)=>({fx:'I_1=I_T\\,\\frac{R_2}{R_1+R_2}\\qquad I_2=I_T\\,\\frac{R_1}{R_1+R_2}',sub:`I_1=${TX(d.IT,'A')}\\cdot\\frac{${TX(d.R2,'Ω')}}{${TX(d.R1,'Ω')}+${TX(d.R2,'Ω')}}`,res:`I_1=${TX(r.val,'A')}\\qquad I_2=${TX(d.IT-r.val,'A')}`}),
+ (d,r)=>({fx:'P=V\\cdot I\\qquad E=P\\cdot t',sub:`P=${TX(d.V,'V')}\\cdot${TX(d.I,'A')}`+(d.t!=null?`\\qquad E=${TX(r.val,'W')}\\cdot${TX(d.t,'s')}`:''),res:`P=${TX(r.val,'W')}`+(d.t!=null?`\\qquad E=${TX(r.val*d.t,'J')}`:'')}),
+ (d,r)=>{const tau=r.val.tau;return{fx:'\\tau=R\\cdot C\\qquad V_C(t)=V_S\\left(1-\\mathrm{e}^{-\\frac{t}{\\tau}}\\right)\\qquad V_C(t)=V_0\\,\\mathrm{e}^{-\\frac{t}{\\tau}}\\qquad E=\\frac{1}{2}\\,C\\,V_C^{2}',
+  sub:`\\tau=${TX(d.R,'Ω')}\\cdot${TX(d.C,'F')}=${TX(tau,'s')}\\qquad\\frac{t}{\\tau}=${(d.t/tau).toPrecision(4)}`,
+  res:`V_{C,\\mathrm{carga}}=${TX(r.val.vc,'V')}\\qquad V_{C,\\mathrm{descarga}}=${TX(r.val.vd,'V')}\\qquad E=${TX(.5*d.C*r.val.vc**2,'J')}`}},
+ (d,r)=>{const tau=r.val.tau;return{fx:'\\tau=\\frac{L}{R}\\qquad i(t)=\\frac{V_S}{R}\\left(1-\\mathrm{e}^{-\\frac{t}{\\tau}}\\right)\\qquad E=\\frac{1}{2}\\,L\\,i^{2}',
+  sub:`\\tau=\\frac{${TX(d.L,'H')}}{${TX(d.R,'Ω')}}=${TX(tau,'s')}\\qquad\\frac{t}{\\tau}=${(d.t/tau).toPrecision(4)}`,
+  res:`i(t)=${TX(r.val.i,'A')}\\qquad I_\\infty=${TX(d.Vs/d.R,'A')}\\qquad E=${TX(.5*d.L*r.val.i**2,'J')}`}},
+ d=>({fx:'x_{\\mathrm{pref}}=\\frac{x}{f_{\\mathrm{pref}}}',sub:`x=${TX(d.x)}`,res:[['p',1e-12],['n',1e-9],['µ',1e-6],['m',1e-3],['',1],['k',1e3],['M',1e6],['G',1e9]].map(([p,f])=>(+(d.x/f).toPrecision(6))+(p?'\\,\\text{'+p+'}':'')).join('\\quad')}),
+ (d,r)=>{const gi=-d.Rf/d.Rin,gn=1+d.Rf/d.Rin,si=Math.abs(gi*d.Vin)>d.Vsat,sn=Math.abs(gn*d.Vin)>d.Vsat;
+  return{fx:'V_{\\mathrm{out}}=-\\frac{R_f}{R_{\\mathrm{in}}}V_{\\mathrm{in}}\\qquad V_{\\mathrm{out}}=\\left(1+\\frac{R_f}{R_{\\mathrm{in}}}\\right)V_{\\mathrm{in}}\\qquad |V_{\\mathrm{out}}|\\le V_{\\mathrm{sat}}',
+  sub:`G_i=-\\frac{${TX(d.Rf,'Ω')}}{${TX(d.Rin,'Ω')}}=${gi.toPrecision(4)}\\qquad G_n=1+\\frac{${TX(d.Rf,'Ω')}}{${TX(d.Rin,'Ω')}}=${gn.toPrecision(4)}`,
+  res:`V_{\\mathrm{inv}}=${TX(r.val.vi,'V')}${si?'\\,\\text{(saturado)}':''}\\qquad V_{\\mathrm{noinv}}=${TX(r.val.vn,'V')}${sn?'\\,\\text{(saturado)}':''}`}},
+ (d,r)=>({fx:'I=\\frac{V_S-V_f}{R}\\qquad V_S=I\\,R+V_T\\ln\\left(\\frac{I}{I_S}+1\\right)',sub:`I=\\frac{${TX(d.Vs,'V')}-${TX(d.Vf,'V')}}{${TX(d.R,'Ω')}}`+(d.Is!=null?`\\qquad V_T=${TX(VT,'V')}`:''),
+  res:`I_{\\mathrm{const}}=${TX(r.val.i1,'A')}`+(d.Is!=null?`\\qquad I_{\\mathrm{Shockley}}=${TX(r.val.i2,'A')}\\qquad V_D=${TX(r.val.vd,'V')}`:'')})];
+CALCS.forEach((c,i)=>c.tex=TEXF[i]);
+const FOR=[
+['Ley de Ohm','V=I\\cdot R','$V$ [V], $I$ [A], $R$ [Ω]','$R$ constante, temperatura constante'],
+['Serie (R, L)','R_s=\\sum_{i=1}^{n}R_i\\qquad L_s=\\sum_{i=1}^{n}L_i','Ω, H','Misma corriente; $L$ sin acoplamiento magnético'],
+['Paralelo (R, L)','\\frac{1}{R_p}=\\sum_{i=1}^{n}\\frac{1}{R_i}\\qquad\\frac{1}{L_p}=\\sum_{i=1}^{n}\\frac{1}{L_i}','Ω, H','Mismo voltaje'],
+['Capacitores','C_p=\\sum_{i=1}^{n}C_i\\qquad\\frac{1}{C_s}=\\sum_{i=1}^{n}\\frac{1}{C_i}','F','Capacitores ideales'],
+['Divisor de voltaje','V_{R_2}=V_{\\mathrm{in}}\\,\\frac{R_2}{R_1+R_2}','V','En vacío; con carga, $R_2\\to R_2\\parallel R_L$'],
+['Divisor de corriente','I_1=I_T\\,\\frac{R_2}{R_1+R_2}','A','Dos ramas resistivas en paralelo'],
+['Potencia','P=V\\cdot I=I^2R=\\frac{V^2}{R}','W','Las dos últimas, solo en resistores'],
+['Energía','E=P\\cdot t\\qquad E_C=\\frac{1}{2}CV^2\\qquad E_L=\\frac{1}{2}LI^2','J','$E=P\\cdot t$ con $P$ constante'],
+['Carga','Q=C\\cdot V','C (coulomb)','Capacitor lineal'],
+['Inductor','V_L=L\\,\\frac{di}{dt}','V','Convención pasiva'],
+['Constantes de tiempo','\\tau_{RC}=R\\cdot C\\qquad\\tau_{RL}=\\frac{L}{R}','s','Un solo elemento reactivo'],
+['RC (carga)','V_C(t)=V_S\\left(1-\\mathrm{e}^{-\\frac{t}{RC}}\\right)','V','$V_C(0)=0$, $V_S$ constante'],
+['RC (descarga)','V_C(t)=V_0\\,\\mathrm{e}^{-\\frac{t}{RC}}','V','$V_C(0)=V_0$'],
+['RL (corriente)','i(t)=\\frac{V_S}{R}\\left(1-\\mathrm{e}^{-\\frac{tR}{L}}\\right)','A','$i(0)=0$, $V_S$ constante'],
+['Diodo (Shockley)','I=I_S\\left(\\mathrm{e}^{\\frac{V_D}{n\\,V_T}}-1\\right)','A','Modelo ideal de unión; $V_T=\\frac{kT}{q}$'],
+['Diodo con resistor','I=\\frac{V_S-V_f}{R}','A','Caída constante, con $V_S>V_f$'],
+['BJT','I_E=I_C+I_B\\qquad\\beta=\\frac{I_C}{I_B}','A','$\\beta=\\frac{I_C}{I_B}$ solo en región activa'],
+['MOSFET (saturación)','I_D=\\frac{K}{2}\\left(V_{GS}-V_{\\mathrm{th}}\\right)^2','A','$V_{DS}\\ge V_{GS}-V_{\\mathrm{th}}$; cuadrado perfecto'],
+['Op-amp inversor','V_{\\mathrm{out}}=-\\frac{R_f}{R_{\\mathrm{in}}}V_{\\mathrm{in}}','V','Realimentación negativa, sin saturar'],
+['Op-amp no inversor','V_{\\mathrm{out}}=\\left(1+\\frac{R_f}{R_1}\\right)V_{\\mathrm{in}}','V','Realimentación negativa, sin saturar'],
+['Media onda (ideal)','V_{\\mathrm{prom}}=\\frac{V_p}{\\pi}\\qquad V_{\\mathrm{rms}}=\\frac{V_p}{2}','V','$V_f=0$, sin filtro'],
+['Puente (ideal)','V_{\\mathrm{prom}}=\\frac{2V_p}{\\pi}\\qquad V_{\\mathrm{rms}}=\\frac{V_p}{\\sqrt{2}}','V','$V_f=0$, sin filtro'],
+['Rizado (filtro C)','\\Delta V\\approx\\frac{V_{pk}}{R\\,f_r\\,C}=\\frac{I}{f_r\\,C}','V','Rizado pequeño y carga ≈ corriente constante']];
+const UEQ={
+0:['V=I\\cdot R\\qquad R=\\rho\\,\\frac{L}{A}','R_s=\\sum_{i=1}^{n}R_i\\qquad\\frac{1}{R_p}=\\sum_{i=1}^{n}\\frac{1}{R_i}','V_{R_2}=V_{\\mathrm{in}}\\,\\frac{R_2}{R_1+R_2}\\qquad I_1=I_T\\,\\frac{R_2}{R_1+R_2}','P=V\\cdot I=I^2R=\\frac{V^2}{R}'],
+1:['Q=C\\cdot V\\qquad E=\\frac{1}{2}CV^2\\qquad i=C\\,\\frac{dv}{dt}','C_p=\\sum_{i}C_i\\qquad\\frac{1}{C_s}=\\sum_{i}\\frac{1}{C_i}\\qquad\\tau=R\\cdot C','V_C(t)=V_S\\left(1-\\mathrm{e}^{-\\frac{t}{RC}}\\right)\\qquad V_C(t)=V_0\\,\\mathrm{e}^{-\\frac{t}{RC}}'],
+2:['V_L=L\\,\\frac{di}{dt}\\qquad E_L=\\frac{1}{2}LI^2\\qquad\\tau=\\frac{L}{R}','i_L(t)=\\frac{V_S}{R}\\left(1-\\mathrm{e}^{-\\frac{tR}{L}}\\right)'],
+3:['I=\\frac{V_S-V_f}{R}\\qquad P_D=V_D\\cdot I_D','I=I_S\\left(\\mathrm{e}^{\\frac{V_D}{n\\,V_T}}-1\\right)\\qquad V_T=\\frac{kT}{q}'],
+4:['V_{\\mathrm{prom}}=\\frac{V_p}{\\pi}\\qquad V_{\\mathrm{rms}}=\\frac{V_p}{2}\\quad(\\text{media onda})','V_{\\mathrm{prom}}=\\frac{2V_p}{\\pi}\\qquad V_{\\mathrm{rms}}=\\frac{V_p}{\\sqrt{2}}\\quad(\\text{onda completa})','V_{pk}\\approx V_p-V_f\\quad(\\text{media onda})\\qquad V_{pk}\\approx V_p-2V_f\\quad(\\text{puente})','\\Delta V\\approx\\frac{V_{pk}}{R\\,f_r\\,C}=\\frac{I}{f_r\\,C}'],
+5:['V_{R_2}=V_{\\mathrm{in}}\\,\\frac{R_2}{R_1+R_2}\\qquad I_1=I_T\\,\\frac{R_2}{R_1+R_2}','R_2\\to R_2\\parallel R_L=\\frac{R_2\\,R_L}{R_2+R_L}'],
+6:['P=V\\cdot I\\qquad E=P\\cdot t','P=I^2R=\\frac{V^2}{R}\\qquad\\eta=\\frac{P_{\\mathrm{sal}}}{P_{\\mathrm{ent}}}','P=V_{\\mathrm{rms}}I_{\\mathrm{rms}}\\cos\\varphi\\qquad Q=V_{\\mathrm{rms}}I_{\\mathrm{rms}}\\sin\\varphi\\qquad S=V_{\\mathrm{rms}}I_{\\mathrm{rms}}'],
+7:['V_{\\mathrm{out}}=V_{\\mathrm{in}}\\quad(\\text{seguidor})\\qquad V_{\\mathrm{out}}=-\\frac{R_f}{R_{\\mathrm{in}}}V_{\\mathrm{in}}\\quad(\\text{inversor})','V_{\\mathrm{out}}=\\left(1+\\frac{R_f}{R_1}\\right)V_{\\mathrm{in}}\\quad(\\text{no inversor})','V_{\\mathrm{out}}=-R_f\\left(\\frac{V_1}{R_1}+\\frac{V_2}{R_2}\\right)\\quad(\\text{sumador})\\qquad |V_{\\mathrm{out}}|\\le V_{\\mathrm{sat}}'],
+8:['I_E=I_C+I_B\\qquad\\beta=\\frac{I_C}{I_B}\\quad(\\text{región activa})','I_C=I_S\\left(\\mathrm{e}^{\\frac{V_{BE}}{V_T}}-1\\right)\\quad(\\text{activa, sin efecto Early})','V_{\\mathrm{ov}}=V_{GS}-V_{\\mathrm{th}}\\qquad I_D=K\\left[V_{\\mathrm{ov}}V_{DS}-\\frac{V_{DS}^{2}}{2}\\right]\\quad(\\text{lineal})','I_D=\\frac{K}{2}\\,V_{\\mathrm{ov}}^{2}\\quad(\\text{saturación})']};
+const EQX=[
+['P_1=\\frac{V^2}{R}\\qquad P_2=\\frac{(2V)^2}{R}=4\\,\\frac{V^2}{R}=4\\,P_1'],
+['i=C\\,\\frac{dv}{dt}=0\\quad\\Rightarrow\\quad\\text{circuito abierto}'],
+['V_{R_2}=V_{\\mathrm{in}}\\,\\frac{R_2}{R_1+R_2}=12\\,\\text{V}\\cdot\\frac{22\\,\\text{kΩ}}{10\\,\\text{kΩ}+22\\,\\text{kΩ}}=8.25\\,\\text{V}'],
+['P=\\frac{V^2}{R}=\\frac{(5\\,\\text{V})^2}{330\\,\\text{Ω}}=75.76\\,\\text{mW}'],
+['\\tau=R\\cdot C=4700\\,\\text{Ω}\\cdot100\\,\\text{μF}=0.47\\,\\text{s}'],
+['R_{23}=R_2\\parallel R_3=\\frac{2\\cdot3}{2+3}\\,\\text{kΩ}=1.2\\,\\text{kΩ}','I=\\frac{12\\,\\text{V}}{1\\,\\text{kΩ}+1.2\\,\\text{kΩ}}=5.4545\\,\\text{mA}','V_{23}=I\\cdot R_{23}=6.5455\\,\\text{V}','I_3=\\frac{V_{23}}{R_3}=\\frac{6.5455\\,\\text{V}}{3\\,\\text{kΩ}}=2.1818\\,\\text{mA}'],
+['\\tau=\\frac{L}{R}=\\frac{100\\,\\text{mH}}{100\\,\\text{Ω}}=1\\,\\text{ms}','i(2\\,\\text{ms})=\\frac{V_S}{R}\\left(1-\\mathrm{e}^{-\\frac{t}{\\tau}}\\right)=0.1\\,\\text{A}\\cdot\\left(1-\\mathrm{e}^{-2}\\right)=86.47\\,\\text{mA}'],
+['R=\\frac{V_S-V_f}{I}=\\frac{5\\,\\text{V}-2\\,\\text{V}}{10\\,\\text{mA}}=300\\,\\text{Ω}'],
+['V_{\\mathrm{prom}}=\\frac{V_p}{\\pi}=\\frac{10\\,\\text{V}}{\\pi}=3.183\\,\\text{V}'],
+['V_{\\mathrm{out}}=-\\frac{R_f}{R_{\\mathrm{in}}}V_{\\mathrm{in}}=-\\frac{22\\,\\text{kΩ}}{2.2\\,\\text{kΩ}}\\cdot0.5\\,\\text{V}=-5\\,\\text{V}'],
+['V_{\\mathrm{ideal}}=-\\frac{10\\,\\text{kΩ}}{1\\,\\text{kΩ}}\\cdot1.5\\,\\text{V}=-15\\,\\text{V}','|V_{\\mathrm{out}}|\\le V_{\\mathrm{sat}}=12\\,\\text{V}\\;\\Rightarrow\\;V_{\\mathrm{out}}\\approx-12\\,\\text{V}'],
+['I_C=\\beta\\,I_B=150\\cdot20\\,\\text{μA}=3\\,\\text{mA}'],
+['V_{\\mathrm{ov}}=V_{GS}-V_{\\mathrm{th}}=3\\,\\text{V}-2\\,\\text{V}=1\\,\\text{V}','I_D=\\frac{K}{2}\\,V_{\\mathrm{ov}}^{2}=\\frac{2\\,\\text{mA/V}^{2}}{2}\\cdot(1\\,\\text{V})^{2}=1\\,\\text{mA}'],
+['I_B=\\frac{V_{CC}-V_{BE}}{R_B}=\\frac{5\\,\\text{V}-0.7\\,\\text{V}}{10\\,\\text{kΩ}}=0.43\\,\\text{mA}\\;\\Rightarrow\\;\\beta\\,I_B=43\\,\\text{mA}','I_{C,\\mathrm{max}}=\\frac{V_{CC}-V_{CE,\\mathrm{sat}}}{R_C}=\\frac{5\\,\\text{V}-0.2\\,\\text{V}}{1\\,\\text{kΩ}}=4.8\\,\\text{mA}<\\beta\\,I_B\\;\\Rightarrow\\;I_C=4.8\\,\\text{mA}']];
+EX.forEach((e,i)=>e.eq=EQX[i]);
+/* ============ 6. PRUEBAS AUTOMÁTICAS ============ */
+const near=(a,b,rel=1e-9,abs=1e-15)=>Math.abs(a-b)<=Math.max(rel*Math.abs(b),abs);
+const E_=(t,a,b,v,i)=>({t,a,b,v,name:t+i});
+function runTests(){const T=[],add=(n,ok)=>T.push({n,ok:!!ok});
+ // Tolerancia 1e-9 (relativa) en pruebas algebraicas: el solver directo en doble precisión tiene error ~1e-15.
+ let r=solve([E_('V',1,0,10,1),E_('R',1,2,1e3,1),E_('R',2,0,2e3,2)]);
+ add('Serie: I = V/(R1+R2) = 3.3333 mA',near(r.out[1].I,10/3e3));
+ add('Divisor de voltaje: V2 = 10·2k/3k = 6.6667 V',near(r.V[2],20/3));
+ add('KCL en nodo 2: I(R1) = I(R2)',Math.abs(r.out[1].I-r.out[2].I)<1e-12);
+ add('KVL: V(fuente) = V(R1)+V(R2)',near(r.out[0].vab,r.out[1].vab+r.out[2].vab));
+ add('Balance de potencia: ΣP = 0',Math.abs(r.out.reduce((s,o)=>s+o.P,0))<1e-9*r.out.reduce((s,o)=>s+Math.abs(o.P),0));
+ r=solve([E_('V',1,0,12,1),E_('R',1,0,1e3,1),E_('R',1,0,2e3,2),E_('R',1,0,3e3,3)]);
+ add('Paralelo 1k‖2k‖3k = 545.45 Ω → I = 22 mA',near(-r.out[0].I,0.022));
+ r=solve([E_('I',0,1,9e-3,1),E_('R',1,0,1e3,1),E_('R',1,0,2e3,2)]);
+ add('Divisor de corriente: I1 = 9 mA·2k/3k = 6 mA',near(r.out[1].I,6e-3));
+ const rc=[E_('V',1,0,5,1),E_('R',1,2,1e3,1),E_('C',2,0,1e-6,1)];
+ let tr=transient(rc,5e-3,2500),v1=5*(1-Math.exp(-1)); // h = τ/500; error teórico de Euler implícito ≈ 0.04 % de Vs
+ add('RC: V_C(τ) = Vs(1−e⁻¹), tolerancia 0.2 % de Vs',Math.abs(tr.Vs[499][2]-v1)<=0.002*5);
+ add('RC: energía ½CV² en t=τ, tolerancia 0.5 %',near(.5e-6*tr.Vs[499][2]**2,.5e-6*v1*v1,0.005));
+ add('RC: final (5τ) ≈ Vs(1−e⁻⁵), tolerancia 0.2 % de Vs',Math.abs(tr.Vs[2499][2]-5*(1-Math.exp(-5)))<=0.002*5);
+ add('RC en CC (C abierto): V_C = Vs',near(solve(rc).V[2],5));
+ const rl=[E_('V',1,0,10,1),E_('R',1,2,100,1),E_('L',2,0,0.1,1)];
+ tr=transient(rl,5e-3,2500);
+ add('RL: i(τ) = (Vs/R)(1−e⁻¹), tolerancia 0.2 % de I∞',Math.abs(tr.O[499][2].I-0.1*(1-Math.exp(-1)))<=0.002*0.1);
+ r=solve(rl);add('RL en CC (L cortocircuito): I = Vs/R = 100 mA, V_L = 0',near(r.out[2].I,0.1)&&Math.abs(r.V[2])<1e-12);
+ add('Detecta fuentes de voltaje en paralelo incompatibles',!!solve([E_('V',1,0,5,1),E_('V',1,0,6,2)]).err);
+ add('Detecta nodo flotante',!!solve([E_('V',1,0,5,1),E_('R',1,0,1e3,1),E_('R',2,3,1e3,2)]).err);
+ add('Rechaza R = 0 y circuito sin tierra',!!solve([E_('R',1,0,0,1)]).err&&!!solve([E_('R',1,2,1e3,1)]).err);
+ add('parseSI: 4.7k, 10u, 1M, 2.2e-3, inválido',parseSI('4.7k')===4700&&near(parseSI('10uF'),1e-5)&&parseSI('1M')===1e6&&near(parseSI('2.2e-3'),2.2e-3)&&isNaN(parseSI('abc')));
+ add('Calculadora divisor = motor (6.6667 V)',near(CALCS[4].run({Vin:10,R1:1e3,R2:2e3,RL:null}).val,r=solve([E_('V',1,0,10,1),E_('R',1,2,1e3,1),E_('R',2,0,2e3,2)]).V[2]));
+ add('Calculadora paralelo 1k,2k,3k = 545.45 Ω',near(CALCS[1].run({L:[1e3,2e3,3e3]}).val.p,6e3/11));
+ add('Calculadora RC: τ = 1 ms y V_C(τ) = 3.1606 V',near(CALCS[7].run({R:1e3,C:1e-6,Vs:5,t:1e-3}).val.vc,v1));
+ add('Ejercicios: 8.25 V, 75.76 mW, 0.47 s, 2.1818 mA, 86.47 mA',near(EX[2].ans(),8.25)&&near(EX[3].ans(),0.0757576,1e-6)&&near(EX[4].ans(),0.47)&&near(EX[5].ans(),12*1.2/2.2/3e3)&&near(EX[6].ans(),0.0864665,1e-6));
+ // --- Fase 2: regresión del solver, diodos y rectificadores ---
+ add('Escalas extremas (10 TΩ + 10 TΩ): V2 = 2.5 V',near(solve([E_('V',1,0,5,1),E_('R',1,2,1e13,1),E_('R',2,0,1e13,2)]).V[2],2.5,1e-6));
+ add('Rechaza nodos fuera de 0–40',!!solve([E_('R',1,1000000,1e3,1)]).err);
+ let d=solve([E_('V',1,0,5,1),E_('R',1,2,1e3,1),E_('D',2,0,0.7,1)]);
+ add('Diodo Vf=0.7 directo: I = 4.3/(1k+10 mΩ)',near(d.out[2].I,4.3/1000.01,1e-6));
+ add('Diodo en inversa: |I| < 10 nA',Math.abs(solve([E_('V',1,0,-5,1),E_('R',1,2,1e3,1),E_('D',2,0,0.7,1)]).out[2].I)<1e-8);
+ add('Diodo: balance de potencia ΣP = 0',Math.abs(d.out.reduce((s,o)=>s+o.P,0))<1e-9*Math.abs(d.out[0].P));
+ let w=rectSim({type:'half',Vp:10,f:60,Vf:0,R:1e3,C:0});
+ add('Media onda ideal: V_prom = Vp/π y V_rms = Vp/2 (0.5 %)',near(w.avg,10/Math.PI,0.005)&&near(w.rms,5,0.005));
+ w=rectSim({type:'bridge',Vp:10,f:60,Vf:0,R:1e3,C:0});
+ add('Puente ideal: V_prom = 2Vp/π y V_rms = Vp/√2 (0.5 %)',near(w.avg,20/Math.PI,0.005)&&near(w.rms,10/Math.SQRT2,0.005));
+ w=rectSim({type:'bridge',Vp:10,f:60,Vf:0.7,R:1e3,C:470e-6});
+ add('Puente con Vf y C: pico ≈ Vp−2Vf = 8.6 V (±0.1 V)',Math.abs(w.max-8.6)<0.1);
+ add('Filtro C: rizado ≈ Vpk/(R·2f·C) (aprox., tol. 15 %) y régimen permanente',near(w.pp,8.6/(1e3*120*470e-6),0.15)&&w.steady);
+ // --- Fase 3: op-amp y Shockley (Newton-Raphson) ---
+ const A_=(a,b,c,v,i)=>({t:'A',a,b,c,v,name:'A'+i}),sa=o=>o.out.reduce((s,x)=>s+Math.abs(x.P),0);
+ // Ganancia finita A0=1e5: error relativo ≈ (ganancia ideal)/A0 ≈ 1.1e-4 → tolerancia 5e-4
+ let o=solve([E_('V',1,0,1,1),E_('R',1,2,1e3,1),E_('R',2,3,1e4,2),A_(0,2,3,12,1)]);
+ add('Op-amp inversor: Vout = −Rf/Rin·Vin = −10 V (tol. 5e-4)',near(o.V[3],-10,5e-4));
+ add('Op-amp: balance ΣP = 0 (incluye el puerto de salida)',Math.abs(o.out.reduce((s,x)=>s+x.P,0))<1e-9*sa(o));
+ add('Op-amp no inversor: Vout = (1+Rf/R1)·Vin = 5.5 V (tol. 5e-4)',near(solve([E_('V',1,0,0.5,1),A_(1,2,3,12,1),E_('R',3,2,1e4,1),E_('R',2,0,1e3,2)]).V[3],5.5,5e-4));
+ add('Op-amp seguidor: Vout = Vin (tol. 5e-5)',near(solve([E_('V',1,0,3,1),A_(1,2,2,12,1)]).V[2],3,5e-5));
+ add('Op-amp: saturación en −Vsat (Vin=2 V, ideal −20 V → −12 V)',near(solve([E_('V',1,0,2,1),E_('R',1,2,1e3,1),E_('R',2,3,1e4,2),A_(0,2,3,12,1)]).V[3],-12,1e-9));
+ add('Op-amp comparador: ±Vsat según V+ > V− o V+ < V−',near(solve([E_('V',1,0,1,1),E_('V',2,0,0.5,2),A_(1,2,3,12,1),E_('R',3,0,1e4,1)]).V[3],12,1e-9)&&near(solve([E_('V',1,0,0.5,1),E_('V',2,0,1,2),A_(1,2,3,12,1),E_('R',3,0,1e4,1)]).V[3],-12,1e-9));
+ add('Op-amp: detecta entrada flotante',!!solve([E_('V',1,0,1,1),A_(2,0,3,12,1),E_('R',3,0,1e3,1)]).err);
+ const bis=(Vs,R,Is)=>{let lo=0,hi=Vs/R;for(let k=0;k<200;k++){const m=(lo+hi)/2;if(Vs-m*R>VT*Math.log(m/Is+1))lo=m;else hi=m}return(lo+hi)/2};
+ for(const[Vs,R] of [[5,1e3],[12,10],[0.3,1e3]]){const y=solve([E_('V',1,0,Vs,1),E_('R',1,2,R,1),E_('Y',2,0,1e-12,1)]),ib=bis(Vs,R,1e-12);
+  add(`Shockley (Newton) vs bisección independiente: Vs=${Vs} V, R=${R} Ω (tol. 1e-6)`,!y.err&&near(y.out[2].I,ib,1e-6)&&near(y.V[2],VT*Math.log(ib/1e-12+1),1e-6)&&Math.abs(y.out.reduce((s,x)=>s+x.P,0))<1e-9*sa(y))}
+ add('Calculadoras: op-amp (−10 V, saturación −12 V) y diodo Shockley = motor',near(CALCS[10].run({Vin:1,Rin:1e3,Rf:1e4,Vsat:12}).val.vi,-10)&&near(CALCS[10].run({Vin:2,Rin:1e3,Rf:1e4,Vsat:12}).val.vi,-12)&&near(CALCS[11].run({Vs:5,R:1e3,Vf:0.7,Is:1e-12}).val.i2,solve([E_('V',1,0,5,1),E_('R',1,2,1e3,1),E_('Y',2,0,1e-12,1)]).out[2].I,1e-6));
+ // --- Fase 4: BJT (Ebers-Moll) y MOSFET (Shichman-Hodges) ---
+ const Q_=(t,a,b,c,v,i)=>({t,a,b,c,v,name:t+i}),M_=(t,a,b,c,Vt,K,i)=>({t,a,b,c,v:Vt,f:K,name:t+i}),ps=u=>Math.abs(u.out.reduce((s,x)=>s+x.P,0))<1e-9*sa(u);
+ // referencia independiente (activa directa): Vcc − Ib·Rb = VT·ln(β·Ib/Is + 1), por bisección
+ const ibf=(Vcc,Rb,be)=>{let lo=0,hi=Vcc/Rb;for(let k=0;k<200;k++){const m=(lo+hi)/2;if(Vcc-m*Rb>VT*Math.log(be*m/1e-14+1))lo=m;else hi=m}return(lo+hi)/2};
+ let b1=solve([E_('V',1,0,10,1),E_('R',1,2,930e3,1),E_('R',1,3,1e3,2),Q_('Q',3,2,0,100,1)]);const ibr=ibf(10,930e3,100);
+ add('BJT NPN activo vs referencia independiente: Ic = β·Ib (tol. 1e-6)',!b1.err&&near(b1.out[3].I,100*ibr,1e-6)&&b1.out[3].reg==='activa'&&ps(b1));
+ b1=solve([E_('V',1,0,5,1),E_('R',1,2,10e3,1),E_('R',1,3,1e3,2),Q_('Q',3,2,0,100,1)]);
+ add('BJT NPN en saturación: Vce < 0.3 V, Ic/Ib < β, KCL en colector',!b1.err&&b1.V[3]>0&&b1.V[3]<0.3&&b1.out[3].reg==='saturación'&&b1.out[3].I/((5-b1.V[2])/10e3)<100&&near(b1.out[3].I,(5-b1.V[3])/1e3,1e-6)&&ps(b1));
+ b1=solve([E_('V',1,0,5,1),E_('R',1,3,1e3,1),E_('R',2,0,1e3,2),Q_('Q',3,2,0,100,1)]);
+ add('BJT NPN en corte (Vbe = 0): Ic ≈ 0, V3 = 5 V',!b1.err&&near(b1.V[3],5,1e-9)&&b1.out[3].reg==='corte');
+ b1=solve([E_('V',1,0,10,1),E_('R',2,0,930e3,1),E_('R',3,0,1e3,2),Q_('P',3,2,1,100,1)]);
+ add('BJT PNP activo (espejo del NPN): Ic sale por el colector y V3 = Ic·Rc',!b1.err&&near(b1.out[3].I,-100*ibr,1e-6)&&near(b1.V[3],100*ibr*1e3,1e-6)&&ps(b1));
+ let m1=solve([E_('V',1,0,10,1),E_('V',3,0,3,2),E_('R',1,2,5e3,1),M_('M',2,3,0,2,2e-3,1)]);
+ add('NMOS saturación: Id = (K/2)(Vgs−Vth)² = 1 mA, Vd = 5 V',!m1.err&&near(m1.out[3].I,1e-3,1e-9)&&near(m1.V[2],5,1e-9)&&m1.out[3].reg==='saturación'&&ps(m1));
+ m1=solve([E_('V',1,0,10,1),E_('V',3,0,5,2),E_('R',1,2,10e3,1),M_('M',2,3,0,2,2e-3,1)]);const vr=(61-Math.sqrt(61*61-400))/20;
+ add('NMOS lineal: Vds de la cuadrática 10·Vds² − 61·Vds + 10 = 0',!m1.err&&near(m1.V[2],vr,1e-8)&&m1.out[3].reg==='lineal'&&ps(m1));
+ add('NMOS corte: Vgs < Vth → Id ≈ 0',near(solve([E_('V',1,0,10,1),E_('V',3,0,1,2),E_('R',1,2,5e3,1),M_('M',2,3,0,2,2e-3,1)]).V[2],10,1e-6));
+ m1=solve([E_('V',1,0,10,1),E_('V',3,0,7,2),E_('R',2,0,5e3,1),M_('F',2,3,1,2,2e-3,1)]);
+ add('PMOS saturación (espejo): Id sale por el drenador (I = −1 mA), V2 = 5 V',!m1.err&&near(m1.out[3].I,-1e-3,1e-9)&&near(m1.V[2],5,1e-9)&&ps(m1));
+ add('Validación BJT/MOSFET: β fuera de rango, parámetros faltantes y terminales repetidos',!!solve([E_('V',1,0,5,1),E_('R',1,2,1e3,1),Q_('Q',2,1,0,1,1)]).err&&!!solve([E_('V',1,0,5,1),E_('R',1,2,1e3,1),{t:'M',a:2,b:1,c:0,v:2,f:NaN,name:'M1'}]).err&&!!solve([E_('V',1,0,5,1),E_('R',1,2,1e3,1),Q_('Q',2,2,0,100,1)]).err);
+ add('Detecta numeración de nodos con saltos (nodo 2 sin usar)',/nodo 2/.test((solve([E_('V',1,0,5,1),E_('R',1,3,1e3,1),E_('R',3,0,1e3,2)]).err||[''])[0]));
+ // --- Fase 5: notación matemática (presentación) ---
+ const MLs=u=>ML(texParse(u)),lin=u=>LN(texParse(u));
+ add('Math: \\frac→<mfrac>, subíndice→<msub>, exponente→<msup>, raíz→<msqrt>, suma→<munderover>, <msubsup>',/<mfrac>/.test(MLs('\\frac{R_2}{R_1+R_2}'))&&/<msub>/.test(MLs('V_{R_2}'))&&/<msup>/.test(MLs('V^2'))&&/<msqrt>/.test(MLs('\\sqrt{2}'))&&/<munderover>/.test(MLs('\\sum_{i=1}^{n}R_i'))&&/<msubsup>/.test(MLs('V_C^2')));
+ add('Math: la barra / NO se convierte en fracción (mA/V², a/b quedan como texto)',!/<mfrac>/.test(MLs('K=2\\,\\text{mA/V}^2'))&&!/<mfrac>/.test(MLs('a/b')));
+ add('Math: versión lineal copiable conserva el significado',lin('E_C=\\frac{1}{2}CV^2')==='E_C = (1/2)CV^2'&&lin('V=I\\cdot R')==='V = I·R'&&lin('V_{R_2}=V_{\\mathrm{in}}\\frac{R_2}{R_1+R_2}')==='V_(R_2) = V_in(R_2/(R_1+R_2))');
+ add('Math: alternativa HTML/CSS genera fracción apilada y subíndices',/class="fr"/.test(HT(texParse('\\frac{a}{b}')))&&/<sub>/.test(HT(texParse('V_{in}'))));
+ add('Math: M() no lanza excepciones con entrada inválida',/class="er"/.test(M('\\bogus{'))&&/class="er"/.test(M('\\frac{1}')));
+ add('Math: TX separa número y unidad (4700 Ω, 0.47 s)',TX(4700,'Ω')==='4.7\\,\\text{kΩ}'&&TX(0.47,'s')==='470\\,\\text{ms}');
+ const allTex=[...FOR.map(f=>f[1]),...Object.values(UEQ).flat(),...EQX.flat()];
+ [[0,{V:null,I:2e-3,R:1e3}],[0,{V:5,I:null,R:1e3}],[0,{V:5,I:2e-3,R:null}],[1,{L:[1e3,2e3]}],[2,{L:[1e-6,2e-6]}],[3,{L:[1e-3,2e-3]}],[4,{Vin:10,R1:1e3,R2:2e3,RL:5e3}],[4,{Vin:10,R1:1e3,R2:2e3,RL:null}],[5,{IT:9e-3,R1:1e3,R2:2e3}],[6,{V:5,I:2e-3,t:10}],[6,{V:5,I:2e-3,t:null}],[7,{R:1e3,C:1e-6,Vs:5,t:1e-3}],[8,{R:100,L:0.1,Vs:10,t:1e-3}],[9,{x:4700}],[10,{Vin:2,Rin:1e3,Rf:1e4,Vsat:12}],[11,{Vs:5,R:1e3,Vf:0.7,Is:1e-12}],[11,{Vs:5,R:1e3,Vf:0.7,Is:null}]].forEach(([k,d])=>{const r=CALCS[k].run(d),x=CALCS[k].tex(d,r);allTex.push(x.fx,x.sub,x.res)});
+ const badTex=[];allTex.forEach(t=>{try{texParse(t)}catch(e){badTex.push(e.message)}});globalThis.__bad=badTex;
+ add(`Math: ${allTex.length} expresiones (calculadoras, fórmulas, unidades, soluciones) se interpretan sin error`,!badTex.length&&allTex.every(t=>!/class="er"/.test(M(t))));
+ globalThis.__w=w;
+ return T}
+/*@@UI*/
+/* ============ 7. INTERFAZ ============ */
+const $=s=>document.querySelector(s),H=(el,h)=>{el.innerHTML=h};
+const q=s=>String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+let PR={done:{},units:{},last:'inicio'};
+try{Object.assign(PR,JSON.parse(localStorage.getItem('lab_prog')||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem('lab_prog',JSON.stringify(PR))}catch(e){}};
+const MATHOK=(()=>{try{const d=document.createElement('div');d.style.cssText='position:absolute;visibility:hidden';d.innerHTML='<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math><math><mn>1</mn></math>';document.body.appendChild(d);const ok=d.firstChild.getBoundingClientRect().height>d.lastChild.getBoundingClientRect().height*1.4;d.remove();return ok}catch(e){return false}})();
+let MPREF='auto';try{MPREF=localStorage.getItem('lab_math')||'auto'}catch(e){}
+MML=MATHOK&&MPREF!=='html';
+document.addEventListener('click',e=>{const x=e.target.closest('.eq');if(!x)return;const t=x.dataset.lin;try{navigator.clipboard.writeText(t)}catch(_){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();try{document.execCommand('copy')}catch(__){}a.remove()}x.classList.add('cp');setTimeout(()=>x.classList.remove('cp'),700)});
+const MODS=[['inicio','Inicio',vInicio],['academia','Academia',vAcademia],['circuitos','Circuitos',vCircuitos],['rect','Rectificadores',vRect],['calc','Calculadora',vCalc],['ejercicios','Ejercicios',vEj],['formulas','Fórmulas',vFor],['progreso','Progreso y pruebas',vProg]];
+function go(id){const m=MODS.find(x=>x[0]===id)||MODS[0];PR.last=m[0];save();
+ H($('#nav'),'<h1>⚡ Lab Electrónica</h1>'+MODS.map(x=>`<button class="${x[0]===m[0]?'on':''}" onclick="go('${x[0]}')">${x[1]}</button>`).join(''));m[2]($('#main'));scrollTo(0,0)}
+
+function vInicio(el){H(el,`<h2>Laboratorio Virtual de Electrónica</h2>
+<div class="card"><p>Funciona sin conexión: un solo archivo, sin bibliotecas externas. Los resultados salen de un motor de <b>análisis nodal modificado</b> (leyes de Kirchhoff) escrito en JavaScript, no de valores prefabricados.</p>
+<p><b>Disponible:</b> Academia (unidades 1–8 y 10) · Simulador por lista de elementos (R, C, L, diodos en 3 niveles, BJT, MOSFET, op-amps, fuentes V, I y sinusoidal; DC y transitorio, con multímetro) · Rectificadores con filtro capacitivo · Calculadora paso a paso · 14 ejercicios con 3 niveles · Fórmulas · Notación matemática (MathML con alternativa HTML/CSS) · Progreso en localStorage · Pruebas internas.</p>
+<p class="mut"><b>Límites:</b> no es SPICE. El diodo de Shockley no incluye resistencia serie ni Zener; el op-amp no modela ancho de banda; el BJT no modela efecto Early y el MOSFET no modula el canal; aún no hay Zener, osciloscopio, ohmímetro, exámenes ni retos. La notación matemática académica ya cubre calculadoras, fórmulas, soluciones de ejercicios, algunas pistas y el encabezado de cada unidad; las fórmulas dentro de los párrafos de la Academia, de las preguntas y del panel de modelos siguen en texto plano. El transitorio usa Euler implícito con condiciones iniciales nulas (error ≈ h/τ). El editor es una tabla de nodos, no arrastrar y soltar.</p>
+<button class="b" onclick="go('${PR.last==='inicio'?'academia':PR.last}')">Continuar</button></div>`)}
+
+const UNITS=[
+['Unidad 1. Resistores',`<p><b>Resistencia</b> (R, ohm Ω): oposición del material al paso de corriente; R = ρ·L/A (resistividad, longitud, área). <b>Corriente</b> (I, ampere): carga por segundo. <b>Voltaje</b> (V, volt): energía por unidad de carga entre dos puntos.</p>
+<p><b>Ecuaciones</b> (resistor óhmico, R constante, T constante): V = I·R · serie: Rs = R1+…+Rn (misma corriente) · paralelo: 1/Rp = Σ1/Ri (mismo voltaje) · divisor de voltaje en vacío: V_R2 = Vin·R2/(R1+R2) · divisor de corriente (2 ramas): I1 = IT·R2/(R1+R2) · potencia absorbida: P = V·I = I²R = V²/R (las dos últimas solo en resistores).</p>
+<p><b>Ejemplo:</b> 12 V sobre 1 kΩ y 2 kΩ en serie: Rs = 3 kΩ; I = 4 mA; V_R2 = 8 V; P_R2 = 8 V·4 mA = 32 mW.</p>
+<p><b>Errores frecuentes:</b> ignorar la carga en un divisor (R2 pasa a R2∥RL); poner en el numerador del divisor de corriente la resistencia de la <i>misma</i> rama (va la opuesta); superar la potencia nominal. Un resistor real tiene tolerancia y varía con la temperatura.</p>`],
+['Unidad 2. Capacitores',`<p><b>Capacitancia</b> (C, farad F): carga almacenada por volt, Q = C·V. Dos conductores separados por un aislante acumulan cargas opuestas; la energía queda en el campo eléctrico: E = ½CV².</p>
+<p><b>Ecuaciones:</b> paralelo Ceq = ΣCi · serie 1/Ceq = Σ1/Ci · i = C·dv/dt · τ = R·C. Carga con fuente constante Vs y V_C(0)=0: V_C(t) = Vs(1−e^(−t/RC)). Descarga desde V0: V_C(t) = V0·e^(−t/RC). En CC permanente el capacitor ideal es un circuito abierto.</p>
+<p><b>Ejemplo:</b> R = 10 kΩ, C = 100 µF → τ = 1 s; con Vs = 5 V, V_C(1 s) = 5(1−e⁻¹) = 3.16 V (63.2 %). En 5τ ≈ 99.3 %.</p>
+<p><b>Errores frecuentes:</b> pensar que carga al instante; olvidar que el modelo ideal ignora fugas y resistencia serie (ESR).</p>`],
+['Unidad 3. Inductores',`<p><b>Inductancia</b> (L, henry H): una corriente crea campo magnético; por la ley de Faraday, si la corriente cambia se induce un voltaje, y por la ley de Lenz ese voltaje se opone al cambio: V_L = L·di/dt. Energía: E = ½LI².</p>
+<p><b>Ecuaciones:</b> serie Leq = ΣLi · paralelo 1/Leq = Σ1/Li (sin acoplamiento magnético) · τ = L/R. RL serie con Vs constante e i(0)=0: i(t) = (Vs/R)(1−e^(−tR/L)). En CC permanente el inductor ideal es un cortocircuito.</p>
+<p><b>Ejemplo:</b> Vs = 10 V, R = 100 Ω, L = 100 mH → τ = 1 ms, I∞ = 100 mA, i(τ) = 63.2 mA.</p>
+<p><b>Errores frecuentes:</b> la corriente en un inductor no cambia bruscamente (el voltaje sí); un inductor real tiene resistencia de devanado.</p>`],
+['Unidad 6. Diodos',`<p><b>Diodo</b> (unión PN, símbolo ▷|, ánodo → cátodo): con el ánodo suficientemente más positivo que el cátodo (polarización directa) conduce; en inversa bloquea, con una fuga muy pequeña. <b>Modelos</b>, de menos a más realista: <i>ideal</i> (interruptor: V = 0 si conduce, I = 0 si no) · <i>caída constante</i> (conduce con V_D = V_f) · <i>exponencial de Shockley</i> (I = I_S(e^(V_D/(n·V_T)) − 1), V_T = kT/q ≈ 26 mV a 300 K). V_f <b>no</b> es siempre 0.7 V: depende del tipo de diodo y de la corriente (típicamente menor en un Schottky y mayor en un LED; consulte la hoja de datos).</p>
+<p><b>Uso con resistor limitador:</b> I = (V_S − V_f)/R. Ejemplo LED: V_S = 5 V, V_f = 2 V, I = 10 mA → R = (5−2)/0.010 = 300 Ω; P_R = I²R = 30 mW.</p>
+<p><b>En este simulador:</b> modelo de caída constante (V_f, r_on = 10 mΩ en conducción, fuga de 1 nS en inversa). No incluye Shockley, Zener ni ruptura inversa. <b>Errores frecuentes:</b> conectar un LED sin resistor; invertir la polaridad; aplicar 0.7 V a cualquier diodo.</p>`],
+['Unidad 10. Rectificadores',`<p><b>Rectificar</b> es convertir CA en una señal de un solo signo. <i>Media onda:</i> 1 diodo, conduce un semiciclo, frecuencia de rizado f_r = f. <i>Puente de Graetz:</i> 4 diodos; en cada semiciclo conducen dos en serie (caída 2V_f); f_r = 2f.</p>
+<p><b>Ideal</b> (V_f = 0, sin filtro, seno de pico V_p): media onda V_prom = V_p/π, V_rms = V_p/2; onda completa V_prom = 2V_p/π, V_rms = V_p/√2. Con diodos reales el pico de salida es ≈ V_p − V_f (media onda) o V_p − 2V_f (puente).</p>
+<p><b>Filtro capacitivo:</b> el capacitor se carga cerca del pico y se descarga sobre R entre picos. Rizado pico a pico aproximado: ΔV ≈ V_pk/(R·f_r·C) = I/(f_r·C). <b>Condiciones:</b> ΔV ≪ V_pk, corriente de carga ≈ constante y conducción breve frente al periodo; con rizado grande esta fórmula sobreestima. Ejemplo: V_pk = 10 V, R = 1 kΩ, f_r = 120 Hz, C = 470 µF → ΔV ≈ 10/(1000·120·470×10⁻⁶) = 0.177 V.</p>
+<p><b>Errores frecuentes:</b> olvidar la caída de los diodos; dimensionar C ignorando la corriente pico de carga; ignorar el voltaje inverso máximo del diodo (≈ V_p en el puente; ≈ 2V_p en media onda con filtro). Pruébelo en el módulo Rectificadores.</p>`],
+['Unidad 4. Divisores de voltaje y corriente',`<p><b>Divisor de voltaje:</b> dos resistores en serie comparten la misma corriente I = Vin/(R1+R2), así que cada uno recibe voltaje proporcional a su resistencia: V_R2 = I·R2 = Vin·R2/(R1+R2). <b>Divisor de corriente:</b> dos ramas en paralelo comparten el mismo voltaje y la corriente se reparte de forma inversa a sus resistencias: I1 = IT·R2/(R1+R2) (en el numerador va la resistencia de la <i>otra</i> rama).</p>
+<p><b>Influencia de la carga:</b> una carga RL en la salida pone R2 en paralelo con RL y la salida baja. Ejemplo: Vin = 10 V, R1 = R2 = RL = 10 kΩ → R2∥RL = 5 kΩ → V = 10·5/(10+5) = 3.33 V, no los 5 V en vacío. Con R1 = R2 y RL = 10·R2 el error es ≈ 5 %.</p>
+<p><b>Aplicaciones:</b> polarización, atenuadores, sensores resistivos. <b>Errores frecuentes:</b> usar un divisor para alimentar una carga de potencia (no es una fuente regulada); olvidar la carga. Pruébelo: Calculadora → Divisor de voltaje con RL.</p>`],
+['Unidad 5. Potencia eléctrica',`<p><b>Potencia</b> (W) es energía por segundo: P = V·I. <b>Energía</b> (J): E = P·t si P es constante. Con la <b>convención pasiva</b> (la corriente entra por el terminal +): P &gt; 0 significa que el elemento absorbe energía (resistor, capacitor al cargarse) y P &lt; 0 que la entrega (una fuente que suministra). En todo circuito la suma de potencias absorbidas es cero: lo que entregan las fuentes lo absorben los demás elementos; el simulador lo muestra como ΣP.</p>
+<p><b>Resistor:</b> P = V·I = I²R = V²/R. Ejemplo: 330 Ω con 5 V → 75.8 mW; un resistor de ¼ W (250 mW) lo soporta con margen. <b>Eficiencia:</b> η = P_salida/P_entrada; un divisor o un regulador lineal disipa la diferencia como calor. <b>CA (introducción):</b> con senoides, P = V_rms·I_rms·cos φ (activa, W), Q = V_rms·I_rms·sen φ (reactiva, var) y S = V_rms·I_rms (aparente, VA); aquí no se simulan.</p>
+<p><b>Errores frecuentes:</b> aplicar I²R a una fuente; olvidar el signo; trabajar un resistor al límite de su potencia nominal.</p>`],
+['Unidad 8. Amplificadores operacionales',`<p><b>Amplificador operacional</b> (triángulo con entradas + y −, salida y alimentación ±): amplifica la diferencia V+ − V− con una ganancia en lazo abierto A₀ muy grande, y su salida no puede superar la alimentación (saturación, ±V_sat). Con <b>realimentación negativa</b> (parte de la salida vuelve a la entrada −) la salida se ajusta hasta que V+ ≈ V−: es el <i>cortocircuito virtual</i>, válido solo si el op-amp no está saturado y A₀ es grande; en el modelo ideal tampoco entra corriente por las entradas.</p>
+<p><b>Configuraciones</b> (ideal): seguidor Vout = Vin · inversor Vout = −(Rf/Rin)·Vin · no inversor Vout = (1 + Rf/R1)·Vin · sumador inversor Vout = −Rf·(V1/R1 + V2/R2). Sin realimentación negativa actúa como <b>comparador</b>: Vout = +V_sat si V+ &gt; V−, −V_sat si V+ &lt; V−. Con A₀ finita el error relativo es ≈ (ganancia ideal)/A₀.</p>
+<p><b>Ejemplo:</b> Rin = 1 kΩ, Rf = 10 kΩ, Vin = 1 V → Vout = −10 V; con Vin = 2 V el resultado ideal (−20 V) excede ±12 V y la salida se satura en −12 V. <b>No modelado aquí:</b> ancho de banda, slew rate, offset, corrientes de polarización y límite de corriente de salida. <b>Errores frecuentes:</b> realimentar a la entrada + en vez de la −; ignorar la saturación. Pruébelo en Circuitos (presets de op-amp).</p>`],
+['Unidad 7. Transistores BJT y MOSFET',`<p><b>BJT</b> (bipolar): colector (C), base (B) y emisor (E); NPN o PNP. Una corriente de base pequeña controla una corriente de colector mucho mayor, y siempre I_E = I_C + I_B (corrientes entrando por C y B en un NPN). <b>Regiones:</b> corte (unión B-E sin polarización directa: I_C ≈ 0) · activa (B-E directa, B-C inversa: I_C ≈ β·I_B, con V_BE ≈ 0.6–0.7 V típico en silicio) · saturación (ambas directas: V_CE pequeña, del orden de 0.1–0.3 V, e I_C &lt; β·I_B). La relación I_C = β·I_B vale <i>solo en la región activa</i>; β no es constante (varía con la corriente, la temperatura y entre ejemplares: use el rango de la hoja de datos).</p>
+<p><b>BJT como interruptor:</b> para saturar con margen, I_B debe superar I_C,sat/β_mín (regla práctica: de 2 a 10 veces). Ejemplo: V_CC = 5 V, R_C = 1 kΩ → I_C,sat ≈ (5 − 0.2)/1k = 4.8 mA; con β = 100 bastan ≈ 48 µA, y con R_B = 10 kΩ, I_B ≈ (5 − 0.7)/10k = 430 µA: saturación fuerte. <b>Como amplificador</b> se polariza en la región activa: V_CC = 10 V, R_B = 930 kΩ, R_C = 1 kΩ → I_B ≈ 10 µA, I_C ≈ 1 mA, V_CE ≈ 9 V (presets en Circuitos).</p>
+<p><b>MOSFET</b> (enriquecimiento): compuerta (G) aislada (I_G ≈ 0), drenador (D) y fuente (S); V_GS controla el canal. Canal N, con V_ov = V_GS − V_th: corte (V_ov ≤ 0, I_D = 0) · lineal (V_DS &lt; V_ov): I_D = K[V_ov·V_DS − V_DS²/2], que con V_DS pequeño es un resistor R_on ≈ 1/(K·V_ov) · saturación (V_DS ≥ V_ov): I_D = (K/2)·V_ov². <b>La «saturación» del MOSFET no es la del BJT:</b> en el MOSFET indica corriente casi constante (zona de amplificación); el BJT satura cuando actúa como interruptor cerrado. En canal P todo se invierte (V_SG, V_SD).</p>
+<p><b>Ejemplo:</b> V_th = 2 V, K = 2 mA/V², V_GS = 3 V → V_ov = 1 V, I_D = 1 mA; con V_DD = 10 V y R_D = 5 kΩ, V_DS = 5 V ≥ 1 V: saturación. Con V_GS = 5 V y R_D = 10 kΩ la fórmula de saturación daría 9 mA (90 V sobre R_D, imposible): trabaja en lineal con V_DS ≈ 0.17 V, como interruptor cerrado. <b>Errores frecuentes:</b> aplicar la fórmula de saturación sin comprobar V_DS ≥ V_ov; confundir V_th con V_GS; dejar la compuerta flotante. K = μCox·W/L es un supuesto del modelo: tómelo de la hoja de datos de un dispositivo real.</p>`]];
+const ueq=i=>UEQ[i]?'<h3>Ecuaciones fundamentales</h3>'+UEQ[i].map(t=>M(t,1)).join(''):'';
+function vAcademia(el){H(el,'<h2>Academia</h2><p class="mut">Cada unidad se verifica en la Calculadora y en el simulador de Circuitos. La unidad 9 (fuentes de alimentación) aún no está redactada.</p>'+UNITS.map((u,i)=>[u,i]).sort((x,y)=>parseInt(x[0][0].match(/\d+/))-parseInt(y[0][0].match(/\d+/))).map(([u,i])=>`<div class="card"><details><summary>${u[0]}</summary>${ueq(i)}${u[1]}<label><input type="checkbox" ${PR.units[i]?'checked':''} onchange="PR.units[${i}]=this.checked;save()"> Marcar como completada</label></details></div>`).join(''))}
+
+const PRE={'Divisor de voltaje (DC)':[['V',1,0,'10'],['R',1,2,'1k'],['R',2,0,'2k']],'Resistencias en paralelo':[['V',1,0,'12'],['R',1,0,'1k'],['R',1,0,'2k'],['R',1,0,'3k']],
+ 'Divisor de corriente':[['I',0,1,'9m'],['R',1,0,'1k'],['R',1,0,'2k']],'RC serie (transitorio)':[['V',1,0,'5'],['R',1,2,'1k'],['C',2,0,'1u']],'RL serie (transitorio)':[['V',1,0,'10'],['R',1,2,'100'],['L',2,0,'100m']],'LED con resistor (DC)':[['V',1,0,'5'],['R',1,2,'300'],['D',2,0,'2']],'Diodo Shockley con resistor (DC)':[['V',1,0,'5'],['R',1,2,'1k'],['Y',2,0,'1e-12']],'Op-amp inversor (±12 V)':[['V',1,0,'1'],['R',1,2,'1k'],['R',2,3,'10k'],['A',0,2,'12',3]],'Op-amp no inversor (±12 V)':[['V',1,0,'0.5'],['A',1,2,'12',3],['R',3,2,'10k'],['R',2,0,'1k']],'BJT NPN activo (β=100)':[['V',1,0,'10'],['R',1,2,'930k'],['R',1,3,'1k'],['Q',3,2,'100',0]],'BJT NPN interruptor (saturación)':[['V',1,0,'5'],['R',1,2,'10k'],['R',1,3,'1k'],['Q',3,2,'100',0]],'MOSFET N saturación (Vth=2 V, K=2 mA/V²)':[['V',1,0,'10'],['V',3,0,'3'],['R',1,2,'5k'],['M',2,3,'2@2m',0]],'MOSFET N lineal (interruptor)':[['V',1,0,'10'],['V',3,0,'5'],['R',1,2,'10k'],['M',2,3,'2@2m',0]],'Op-amp comparador (±12 V)':[['V',1,0,'1'],['V',2,0,'0.5'],['A',1,2,'12',3],['R',3,0,'10k']],'Media onda con filtro (transitorio, t máx 100m)':[['S',1,0,'10@60'],['D',1,2,'0.7'],['R',2,0,'1k'],['C',2,0,'100u']]};
+const LAB={R:'R resistor',C:'C capacitor',L:'L inductor',V:'V fuente DC',I:'I fuente de corriente',S:'S fuente senoidal',D:'D diodo (Vf const.)',Y:'Y diodo (Shockley)',A:'A op-amp (±Vsat)',Q:'Q BJT NPN (β)',P:'P BJT PNP (β)',M:'M MOSFET canal N (Vth@K)',F:'F MOSFET canal P (Vth@K)'};
+const load=k=>PRE[k].map(x=>({t:x[0],a:x[1],b:x[2],s:x[3],c:x[4]??''}));
+let CK=load('Divisor de voltaje (DC)');const COL=['#22d3ee','#fbbf24','#34d399','#f472b6','#a78bfa','#fb923c'];
+const readEls=()=>{const c={};return CK.map(e=>{c[e.t]=(c[e.t]||0)+1;const p=String(e.s).split('@');return{t:e.t,a:e.a===''?NaN:+e.a,b:e.b===''?NaN:+e.b,v:parseSI(p[0]),c:'AQPMF'.includes(e.t)?(e.c===''||e.c==null?NaN:+e.c):0,f:p.length>1?parseSI(p[1]):NaN,name:e.t+c[e.t]}})};
+function vCircuitos(el){H(el,`<h2>Circuitos</h2><div class="card">
+<p class="mut">Cada fila es un elemento entre dos nodos numerados (0 = tierra). V: a es el terminal +. I: extrae corriente de a e inyecta en b. Valores con prefijos (1k, 4.7u, 100m). S = fuente sinusoidal «Vpico@Hz» (p. ej. 12@60; solo en transitorio, en DC vale 0). D = diodo de ánodo a a cátodo b, valor Vf (0 = ideal). Y = diodo de Shockley, valor Is. A = op-amp: a = entrada +, b = entrada −, c = salida, valor Vsat (alimentación ±). Q/P = BJT NPN/PNP: a = colector, b = base, c = emisor, valor β. M/F = MOSFET canal N/P: a = drenador, b = compuerta, c = fuente, valor «Vth@K» (p. ej. 2@2m).</p>
+<select id="pre">${Object.keys(PRE).map(k=>`<option>${k}</option>`).join('')}</select><button class="b g" id="ld">Cargar ejemplo</button><button class="b g" id="cl">Vaciar</button>
+<table id="tb"></table><button class="b g" id="ad">+ Elemento</button>
+<p><button class="b" id="dc">Resolver DC</button> t máx <input id="tm" size="6" value="5m"> pasos <input id="ns" size="5" value="1000"> <button class="b" id="tr">Transitorio</button></p></div><div id="res"></div><details class="card"><summary>Modelos y supuestos</summary><p><b>R, C, L, V, I:</b> ideales (nivel 1). DC: C abierto, L cortocircuito. Transitorio: Euler implícito, C(0)=0 V, L(0)=0 A.</p>
+<p><b>D:</b> nivel 1 si Vf = 0 (ideal); nivel 2 si Vf &gt; 0: V_D = Vf + I·r_on con r_on = 10 mΩ y fuga de 1 nS en inversa (supuestos). <b>Y (nivel 3):</b> I = Is(e^(V/VT) − 1), n = 1, VT = 25.852 mV (300 K) (supuestos); sin resistencia serie, capacidad, ruptura ni dependencia de temperatura; Newton-Raphson con limitación pnjlim.</p>
+<p><b>A:</b> op-amp con ganancia finita A₀ = 10⁵ (supuesto), entradas sin corriente, salida limitada a ±Vsat; sin ancho de banda, slew rate, offset ni límite de corriente. ΣP incluye el puerto de salida, que representa la potencia tomada de la alimentación.</p>
+<p><b>Q/P (BJT, nivel 3):</b> Ebers-Moll de transporte con Is = 10⁻¹⁴ A, β_R = 1, n = 1, VT = 25.852 mV (supuestos genéricos); sin efecto Early, resistencias parásitas ni capacidades. La región se clasifica con un umbral de 0.5 V en cada unión (criterio práctico, no un límite físico exacto). <b>M/F (MOSFET, nivel 2):</b> Shichman-Hodges: corte si V_GS ≤ V_th; lineal I_D = K[(V_GS−V_th)V_DS − V_DS²/2]; saturación I_D = (K/2)(V_GS−V_th)²; K = μCox·W/L es un parámetro supuesto; sin modulación de canal, efecto cuerpo ni capacidades. Ambos usan Newton-Raphson con limitación de pasos.</p></details>`);
+ const draw=()=>{H($('#tb'),'<tr><th>Ref</th><th>Tipo</th><th>Nodo a</th><th>Nodo b</th><th>Nodo c</th><th>Valor</th><th></th></tr>'+CK.map((e,i)=>`<tr><td>${readEls()[i].name}</td><td><select onchange="CK[${i}].t=this.value;vCircuitos($('#main'))">${Object.keys(LAB).map(t=>`<option value="${t}" ${t===e.t?'selected':''}>${LAB[t]}</option>`).join('')}</select></td>
+ <td><input type="number" min="0" step="1" size="3" style="width:60px" value="${q(e.a)}" oninput="CK[${i}].a=this.value"></td><td><input type="number" min="0" step="1" style="width:60px" value="${q(e.b)}" oninput="CK[${i}].b=this.value"></td>${'AQPMF'.includes(e.t)?`<td><input type="number" min="0" step="1" style="width:60px" value="${q(e.c??'')}" oninput="CK[${i}].c=this.value"></td>`:'<td class="mut">—</td>'}
+ <td><input size="8" value="${q(e.s)}" oninput="CK[${i}].s=this.value"></td><td><button class="b g" onclick="CK.splice(${i},1);vCircuitos($('#main'))">✕</button></td></tr>`).join(''))};
+ draw();
+ $('#ld').onclick=()=>{CK=load($('#pre').value);vCircuitos($('#main'))};$('#cl').onclick=()=>{CK=[];vCircuitos($('#main'))};
+ $('#ad').onclick=()=>{CK.push({t:'R',a:1,b:0,s:'1k'});vCircuitos($('#main'))};
+ const bad=r=>H($('#res'),`<div class="card er">⚠ ${r.err.map(q).join('<br>⚠ ')}</div>`);
+ $('#dc').onclick=()=>{const els=readEls(),r=solve(els);if(r.err)return bad(r);
+  H($('#res'),`<div class="card"><h3>Voltajes de nodo (DC)</h3><table>${r.V.map((v,i)=>`<tr><td>Nodo ${i}${i?'':' (tierra)'}</td><td class="mono">${fmt(v,'V')}</td></tr>`).join('')}</table>
+  <h3>Elementos</h3><table><tr><th>Elemento</th><th>V(a)−V(b)</th><th>I (a→b)</th><th>P absorbida</th></tr>${r.out.map(o=>`<tr class="mono"><td>${o.name}${o.reg?` <span class="mut">[${o.reg}]</span>`:''}</td><td>${fmt(o.vab,'V')}</td><td>${fmt(o.I,'A')}</td><td>${fmt(o.P,'W')}</td></tr>`).join('')}</table>
+  <p class="mut">ΣP = ${fmt(r.out.reduce((s,o)=>s+o.P,0),'W')} (debe ser ≈ 0). P&lt;0: el elemento entrega potencia. En DC: C = abierto, L = cortocircuito.</p></div>`);mm(r,els)};
+ $('#tr').onclick=()=>{const els=readEls(),tmax=parseSI($('#tm').value),ns=Math.round(+$('#ns').value);
+  if(!(tmax>0))return bad({err:['t máx debe ser un tiempo > 0.']});if(!(ns>=50&&ns<=5000))return bad({err:['Los pasos deben estar entre 50 y 5000.']});
+  const r=transient(els,tmax,ns);if(r.err)return bad(r);
+  H($('#res'),`<div class="card"><h3>Voltajes de nodo vs tiempo</h3><canvas id="cv" width="800" height="300"></canvas><p>${Array.from({length:r.N},(_,n)=>`<span style="color:${COL[n%COL.length]}">■ Nodo ${n+1}: ${fmt(r.Vs[ns-1][n+1],'V')}</span>`).join(' &nbsp; ')} <span class="mut">(valores en t = ${fmt(tmax,'s')})</span></p>
+  <p class="mut">Euler implícito, paso h = ${fmt(r.h,'s')}; C(0)=0 V y L(0)=0 A; fuentes constantes aplicadas en t=0⁺. Error esperado del orden de h/τ.</p></div>`);plot(r.T,r.Vs,r.N)}}
+function mm(r,els){const n=r.V.length,o=Array.from({length:n},(_,i)=>`<option>${i}</option>`).join('');
+ $('#res').insertAdjacentHTML('beforeend',`<div class="card"><h3>Multímetro (lee la solución DC calculada)</h3><p>Voltímetro: V(<select id="mp">${o}</select>) − V(<select id="mn">${o}</select>) = <b class="mono" id="mv"></b></p>
+ <p>Amperímetro (corriente a→b por el elemento): <select id="me">${els.map((e,i)=>`<option value="${i}">${e.name}</option>`).join('')}</select> = <b class="mono" id="mi"></b></p><p class="mut">Ohmímetro: pendiente.</p></div>`);
+ $('#mp').value=n>1?1:0;const u=()=>{$('#mv').textContent=fmt(r.V[+$('#mp').value]-r.V[+$('#mn').value],'V');$('#mi').textContent=fmt(r.out[+$('#me').value].I,'A')};
+ ['mp','mn','me'].forEach(id=>$('#'+id).onchange=u);u()}
+function plot(T,Vs,N){plotS(T,Array.from({length:N},(_,n)=>Vs.map(v=>v[n+1])),Array.from({length:N},(_,n)=>COL[n%COL.length]))}
+function plotS(T,S,cols){const cv=$('#cv'),g=cv.getContext('2d'),W=cv.width,Hh=cv.height,m=52;let lo=0,hi=0;
+ S.forEach(a=>a.forEach(x=>{lo=Math.min(lo,x);hi=Math.max(hi,x)}));if(hi===lo)hi=lo+1;
+ const tm=T[T.length-1],X=t=>m+(W-m-10)*t/tm,Y=v=>Hh-25-(Hh-40)*(v-lo)/(hi-lo);
+ g.fillStyle='#8a9ab5';g.strokeStyle='#26324a';g.font='11px sans-serif';g.strokeRect(m,15,W-m-10,Hh-40);
+ g.fillText(fmt(hi,'V'),2,22);g.fillText(fmt(lo,'V'),2,Hh-22);g.fillText('0',m,Hh-8);g.fillText(fmt(tm,'s'),W-70,Hh-8);
+ S.forEach((a,j)=>{g.strokeStyle=cols[j];g.beginPath();a.forEach((x,k)=>k?g.lineTo(X(T[k]),Y(x)):g.moveTo(X(T[k]),Y(x)));g.stroke()})}
+function vRect(el){H(el,`<h2>Rectificadores</h2><div class="card"><p class="mut">Se simula el circuito completo con el motor: fuente sinusoidal, diodos de caída constante Vf (+ Ron = 10 mΩ) y filtro C opcional. Las formas de onda son los voltajes calculados paso a paso (400 puntos por periodo, 12 periodos).</p>
+<select id="rt"><option value="half">Media onda</option><option value="bridge">Puente de Graetz (onda completa)</option></select>
+Vp <input id="rvp" size="5" value="10"> f <input id="rf" size="5" value="60"> Vf <input id="rvf" size="5" value="0.7"> R <input id="rr" size="6" value="1k"> C (0 = sin filtro) <input id="rc" size="6" value="470u"> <button class="b" id="rg">Simular</button></div><div id="rres"></div>`);
+ $('#rg').onclick=()=>{const o={type:$('#rt').value,Vp:parseSI($('#rvp').value),f:parseSI($('#rf').value),Vf:parseSI($('#rvf').value),R:parseSI($('#rr').value),C:parseSI($('#rc').value)};
+  const bad=m=>H($('#rres'),`<div class="card er">⚠ ${m}</div>`);
+  if(!(o.Vp>0&&o.f>0&&o.R>0&&o.Vf>=0&&o.C>=0))return bad('Vp, f y R deben ser > 0; Vf ≥ 0 y C ≥ 0 (0 = sin filtro).');
+  const r=rectSim(o);if(r.err)return bad(r.err.map(q).join('<br>'));
+  const half=o.type==='half',fr=half?o.f:2*o.f,pk=Math.max(o.Vp-(half?1:2)*o.Vf,0),th=o.C>0&&pk>0?pk/(o.R*fr*o.C):null;
+  H($('#rres'),`<div class="card"><canvas id="cv" width="800" height="300"></canvas><p><span style="color:#fbbf24">■ Entrada ${half?'V(1)':'V(1)−V(2)'}</span> &nbsp; <span style="color:#22d3ee">■ Salida sobre R</span></p>
+  <table class="mono"><tr><td>V máx / mín (último periodo)</td><td>${fmt(r.max,'V')} / ${fmt(r.min,'V')}</td></tr><tr><td>Rizado pico a pico medido</td><td>${fmt(r.pp,'V')}</td></tr><tr><td>V promedio · V RMS</td><td>${fmt(r.avg,'V')} · ${fmt(r.rms,'V')}</td></tr><tr><td>Periodo · frecuencia de rizado</td><td>${fmt(1/o.f,'s')} · ${fmt(fr,'Hz')}</td></tr></table>
+  <p class="mut">Referencia calculada aparte: ${o.C===0&&o.Vf===0?`ideal (Vf=0, sin filtro): V_prom = ${fmt(half?o.Vp/Math.PI:2*o.Vp/Math.PI,'V')}, V_rms = ${fmt(half?o.Vp/2:o.Vp/Math.SQRT2,'V')}.`:`pico esperado ≈ Vp − ${half?'':'2·'}Vf = ${fmt(pk,'V')}`+(th?`; rizado aprox. ΔV ≈ Vpk/(R·f_r·C) = ${fmt(th,'V')}. Válida si ΔV ≪ Vpk, carga ≈ corriente constante y conducción breve; con rizado grande sobreestima.`:'.')}</p>
+  ${r.steady?'':'<p class="er">⚠ No se alcanzó régimen permanente en 12 periodos: las medidas corresponden al último periodo, no al régimen.</p>'}</div>`);plotS(r.T,[r.vi,r.vo],['#fbbf24','#22d3ee'])};$('#rg').onclick()}
+
+function vCalc(el){H(el,`<h2>Calculadora</h2><div class="card"><select id="cs">${CALCS.map((c,i)=>`<option value="${i}">${c.n}</option>`).join('')}</select><div id="cf"></div><div id="cr"></div></div>`);
+ const draw=()=>{const c=CALCS[$('#cs').value];H($('#cf'),`<p class="mut">${c.h||''}</p>`+c.f.map(f=>`<p><label>${f[1]} <input data-k="${f[0]}" placeholder="p. ej. 4.7k"></label></p>`).join('')+'<button class="b" id="go">Calcular</button>');H($('#cr'),'');
+  $('#go').onclick=()=>{try{const d={};document.querySelectorAll('#cf input').forEach(i=>{const k=i.dataset.k,v=i.value.trim();
+   d[k]=c.list?v.split(/[;,\s]+/).filter(Boolean).map(parseSI):v===''?null:parseSI(v);if(!c.list&&Number.isNaN(d[k]))throw Error('Valor inválido en «'+k+'». Use números con prefijos SI (k, M, m, u, n, p).')});
+   const r=c.run(d),x=c.tex(d,r);H($('#cr'),`<div class="card"><h3>1 · Fórmula general</h3>${M(x.fx,1)}<h3>2 · Sustitución de valores</h3>${M(x.sub,1)}<h3>3 · Resultado</h3>${M(x.res,1)}<p><b>Interpretación:</b> ${RT(r.why)}</p><p class="mut"><b>Condiciones de validez:</b> ${RT(r.warn)}</p><p class="mut">Clic en una ecuación: copia su versión lineal.</p></div>`)}
+   catch(e){H($('#cr'),`<p class="er">⚠ ${e.message}</p>`)}}};
+ $('#cs').onchange=draw;draw()}
+
+function vEj(el){H(el,'<h2>Ejercicios</h2><p class="mut">Nivel 1: concepto · Nivel 2: ecuaciones · Nivel 3: análisis de circuitos. Las respuestas numéricas se aceptan con tolerancia de 1 % (cubre el redondeo a 2–3 cifras) y admiten prefijos (4.7k, 10m, 2u).</p>'+EX.map((e,i)=>`<div class="card"><b>Nivel ${e.l}</b> ${PR.done[i]?'<span class="ok">✔ resuelto</span>':''}<p>${e.q}</p>
+ ${e.mc?`<select id="a${i}"><option value="-1">Elija…</option>${e.mc.map((o,j)=>`<option value="${j}">${o}</option>`).join('')}</select>`:`<input id="a${i}" placeholder="Respuesta"> ${e.u}`}
+ <button class="b" onclick="chk(${i})">Comprobar</button><button class="b g" onclick="hint(${i})">Pista</button><button class="b g" onclick="sol(${i})">Ver solución</button><p id="f${i}"></p></div>`).join(''))}
+const sx=e=>e.eq?e.eq.map(t=>M(t,1)).join(''):e.ex;
+function chk(i){const e=EX[i],f=$('#a'+i),o=$('#f'+i);let ok;
+ if(e.mc)ok=+f.value===e.ans;else{const v=parseSI(f.value);if(Number.isNaN(v))return H(o,'<span class="er">Ingrese un número válido (admite prefijos).</span>');const a=e.ans();ok=Math.abs(v-a)<=0.01*Math.abs(a)}
+ if(ok){PR.done[i]=1;save()}H(o,ok?`<span class="ok">✔ Correcto.</span> ${sx(e)}`:'<span class="er">✘ No coincide (tolerancia 1 %).</span> Pruebe con una pista.')}
+function hint(i){const e=EX[i];e.n=Math.min((e.n||0)+1,e.h.length);H($('#f'+i),'💡 '+RT(e.h.slice(0,e.n).join(' ➜ ')))}
+const sol=i=>H($('#f'+i),'Solución: '+sx(EX[i]));
+
+function vFor(el){H(el,`<h2>Fórmulas</h2><div class="card" style="overflow-x:auto"><table><tr><th>Nombre</th><th>Ecuación</th><th>Unidades</th><th>Condiciones</th></tr>${FOR.map(f=>`<tr><td>${f[0]}</td><td>${M(f[1],1)}</td><td>${RT(f[2])}</td><td>${RT(f[3])}</td></tr>`).join('')}</table></div>
+<div class="card"><h3>Prefijos SI</h3><p class="mono">pico p = 10⁻¹² · nano n = 10⁻⁹ · micro µ = 10⁻⁶ · mili m = 10⁻³ · unidad = 1 · kilo k = 10³ · mega M = 10⁶ · giga G = 10⁹</p><p class="mut">Ejemplo: 4.7 kΩ = 4.7×10³ Ω = 4700 Ω; 100 µF = 1×10⁻⁴ F.</p></div>`)}
+
+function vProg(el){const nd=Object.keys(PR.done).length,nu=Object.values(PR.units).filter(Boolean).length;
+ H(el,`<h2>Progreso y pruebas</h2><div class="card"><p>Unidades completadas: <b>${nu}</b> / ${UNITS.length} · Ejercicios resueltos: <b>${nd}</b> / ${EX.length} · Último módulo: ${PR.last}</p>
+ <button class="b g" id="rs">Reiniciar progreso</button></div><div class="card"><p>Notación matemática: <select id="mm"><option value="auto">Automática (MathML nativo si el navegador lo soporta)</option><option value="html">Alternativa HTML/CSS</option></select> <span class="mut">Activa ahora: ${MML?'MathML nativo':'HTML/CSS'}</span></p><p>${M('\\tau=\\frac{L}{R}')} &nbsp; ${M('V_{R_2}=V_{\\mathrm{in}}\\,\\frac{R_2}{R_1+R_2}')}</p></div><div class="card"><button class="b" id="rt">Ejecutar pruebas internas</button><div id="tt"></div></div>`);
+ $('#rs').onclick=()=>{if(confirm('¿Borrar todo el progreso guardado? Esta acción no se puede deshacer.')){PR={done:{},units:{},last:'progreso'};save();vProg(el)}};
+ $('#mm').value=MPREF;$('#mm').onchange=()=>{MPREF=$('#mm').value;try{localStorage.setItem('lab_math',MPREF)}catch(e){}MML=MATHOK&&MPREF!=='html';vProg(el)};
+ $('#rt').onclick=()=>{const T=runTests(),ok=T.filter(t=>t.ok).length;H($('#tt'),`<p class="${ok===T.length?'ok':'er'}"><b>${ok} / ${T.length} pruebas superadas</b></p>`+T.map(t=>`<div class="${t.ok?'ok':'er'}">${t.ok?'✔':'✘'} ${t.n}</div>`).join(''))}}
+go(PR.last);
+</script></body></html>
